@@ -7,7 +7,7 @@
 #
 # Environment:
 #   TEKWORKS_API_BASE               Central to build for (default https://central.tekworks.net)
-#   TAURI_SIGNING_PRIVATE_KEY_PATH  default ~/.tauri/tekworks-app.key
+#   TAURI_SIGNING_PRIVATE_KEY_PATH  default ~/.tauri/tekworks-release.key
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  the key's password, if it has one
 set -euo pipefail
 
@@ -29,7 +29,7 @@ done
 version="$(node scripts/check-version.mjs)"
 out="${out:-$root/src-tauri/target/app-releases/$version}"
 
-key="${TAURI_SIGNING_PRIVATE_KEY_PATH:-$HOME/.tauri/tekworks-app.key}"
+key="${TAURI_SIGNING_PRIVATE_KEY_PATH:-$HOME/.tauri/tekworks-release.key}"
 [ -f "$key" ] || { echo "No signing key at $key (see docs/releasing.md)." >&2; exit 1; }
 TAURI_SIGNING_PRIVATE_KEY="$(cat "$key")"
 export TAURI_SIGNING_PRIVATE_KEY

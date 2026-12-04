@@ -164,7 +164,7 @@ fn device_name(host: &str) -> String {
 
     // `localhost` is what a phone or an unconfigured machine reports.
     if name.is_empty() || name == "localhost" {
-        format!("TekWorks on {}", platform())
+        format!("TekWorks Central on {}", platform())
     } else {
         name
     }
@@ -192,6 +192,6 @@ mod tests {
     fn device_names_fit_the_contract() {
         assert_eq!(device_name(&"x".repeat(200)).len(), 64);
         assert_eq!(device_name("de\u{0}sk\n"), "desk");
-        assert!(device_name("").starts_with("TekWorks on "));
+        assert!(device_name("").starts_with("TekWorks Central on "));
     }
 }

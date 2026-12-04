@@ -20,7 +20,7 @@ export function NotificationSettings() {
             {error && <Notice tone="danger">{messageOf(error)}</Notice>}
             <Section title="Delivery">
                 <Row
-                    label="Local alerts only run while TekWorks is running"
+                    label="Local alerts only run while TekWorks Central is running"
                     hint="They work signed out and with web sync off. To keep them running, see the background options."
                 >
                     <Link

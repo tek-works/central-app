@@ -12,6 +12,7 @@ pub mod models;
 pub mod secure;
 pub mod settings;
 pub mod site;
+pub mod tools;
 pub mod update_memory;
 pub mod updater;
 pub mod window;

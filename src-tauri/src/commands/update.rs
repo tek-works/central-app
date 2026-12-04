@@ -408,7 +408,7 @@ mod desktop {
         auto_event(app, version, "failed", Some(why.to_string()));
 
         if let Err(e) = state.hub.record_note(
-            &format!("TekWorks could not update to {version}"),
+            &format!("TekWorks Central could not update to {version}"),
             "It will not try this version again by itself. Install it from Settings, Updates.",
         ) {
             tracing::warn!("could not record the failed update: {e}");

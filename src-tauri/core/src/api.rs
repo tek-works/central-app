@@ -431,6 +431,88 @@ impl ApiClient {
         decode(status, &text)
     }
 
+    // ------------------------------------------------------------ Catalogue
+
+    /// A URL under the prefix from separate path segments, so nothing in an id
+    /// can change which route is asked for.
+    fn route(&self, segments: &[&str], query: &[(&str, &str)]) -> AppResult<Url> {
+        if segments
+            .iter()
+            .any(|s| s.is_empty() || *s == "." || *s == "..")
+        {
+            return Err(AppError::invalid("Bad request."));
+        }
+        let mut url = Url::parse(&self.url("")).map_err(|e| AppError::internal(e.to_string()))?;
+        url.path_segments_mut()
+            .map_err(|()| AppError::internal("base cannot have a path"))?
+            .extend(segments);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+
+        Ok(url)
+    }
+
+    /// A GET that works signed out and says who is asking when signed in. The
+    /// flag says whether the answer is the signed-in member's.
+    async fn open_get(&self, url: Url, timeout: Duration) -> AppResult<(reqwest::Response, bool)> {
+        let send = |token: Option<&str>| {
+            let request = self.http.get(url.clone()).timeout(timeout);
+            match token {
+                Some(token) => request.bearer_auth(token),
+                None => request,
+            }
+            .send()
+        };
+
+        let token = match self.access_token(None).await {
+            Ok(token) => Some(token),
+            // No session, or the server just ended it: browse anonymously.
+            Err(e) if e.code == "unauthorized" => None,
+            Err(e) => return Err(e),
+        };
+        let mut response = send(token.as_deref()).await?;
+
+        if response.status() == StatusCode::UNAUTHORIZED
+            && let Some(old) = &token
+        {
+            let new = self.access_token(Some(old)).await?;
+            response = send(Some(&new)).await?;
+        }
+
+        Ok((response, token.is_some()))
+    }
+
+    pub(crate) async fn catalogue<T: DeserializeOwned>(
+        &self,
+        segments: &[&str],
+        query: &[(&str, &str)],
+    ) -> AppResult<(T, bool)> {
+        let url = self.route(segments, query)?;
+        let (response, signed) = self.open_get(url, Duration::from_secs(30)).await?;
+        let status = response.status();
+        let bytes = limited(response, MAX_JSON).await?;
+
+        Ok((decode(status, &String::from_utf8_lossy(&bytes))?, signed))
+    }
+
+    /// A file from the API, refused past `max` bytes.
+    pub(crate) async fn download(&self, segments: &[&str], max: u64) -> AppResult<Vec<u8>> {
+        let url = self.route(segments, &[])?;
+        let (response, _) = self.open_get(url, Duration::from_secs(180)).await?;
+        let status = response.status();
+
+        if !status.is_success() {
+            let bytes = limited(response, MAX_JSON).await?;
+            return match decode::<Value>(status, &String::from_utf8_lossy(&bytes)) {
+                Err(e) => Err(e),
+                Ok(_) => Err(AppError::new("server_error", "The download failed.")),
+            };
+        }
+
+        limited(response, max).await
+    }
+
     /// Become `user_id` without a browser. The refresh token names the account
     /// so a mock server can answer for the right one.
     #[cfg(test)]
@@ -540,6 +622,22 @@ impl ApiClient {
     pub async fn licenses(&self, cursor: Option<&str>) -> AppResult<HoldingPage> {
         self.get("/licenses", cursor).await
     }
+}
+
+const MAX_JSON: u64 = 2 * 1024 * 1024;
+
+/// The body, counted as it arrives (after any decompression).
+async fn limited(mut response: reqwest::Response, max: u64) -> AppResult<Vec<u8>> {
+    let mut body = Vec::new();
+
+    while let Some(chunk) = response.chunk().await? {
+        if (body.len() + chunk.len()) as u64 > max {
+            return Err(AppError::new("server_error", "The response is too large."));
+        }
+        body.extend_from_slice(&chunk);
+    }
+
+    Ok(body)
 }
 
 async fn send(request: RequestBuilder) -> AppResult<(StatusCode, String)> {

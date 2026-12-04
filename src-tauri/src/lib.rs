@@ -3,7 +3,12 @@
 //! or path.
 
 mod commands;
+mod frames;
 mod notify;
+#[cfg(feature = "frame-probe")]
+mod probe;
+#[cfg(all(feature = "frame-probe", not(debug_assertions)))]
+compile_error!("frame-probe is for debug builds only");
 #[cfg(debug_assertions)]
 mod sample;
 mod state;
@@ -99,17 +104,21 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_opener::init())
         // Used from Rust only.
-        .plugin(tauri_plugin_notification::init());
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol(frames::SCHEME, frames::serve);
 
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_deep_link::init())
         // The key and endpoint are supplied per check; see `commands::update`.
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
-        ));
+        // The name from before the rename, so an enabled entry stays enabled.
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name("TekWorks")
+                .build(),
+        );
 
     builder
         .setup(|app| {
@@ -120,7 +129,7 @@ pub fn run() {
 
             state
                 .audit
-                .info(format!("TekWorks {} started", state.version));
+                .info(format!("TekWorks Central {} started", state.version));
 
             // Where credentials are being sent is a fact worth keeping.
             if state.api.base() != tekworks_core::base::DEFAULT_BASE {
@@ -139,7 +148,7 @@ pub fn run() {
                 state.audit.security(format!("Updated to {version}"));
                 state.hub.record_note(
                     &format!("Updated to {version}"),
-                    "TekWorks is now running the new version.",
+                    "TekWorks Central is now running the new version.",
                 )?;
             }
 
@@ -160,6 +169,11 @@ pub fn run() {
             }
 
             tauri::async_runtime::spawn(data_cycle(handle.clone()));
+            tauri::async_runtime::spawn(monitor_cycle(handle.clone()));
+            tauri::async_runtime::spawn(access_cycle(handle.clone()));
+
+            #[cfg(feature = "frame-probe")]
+            probe::start(&handle)?;
 
             Ok(())
         })
@@ -202,6 +216,30 @@ pub fn run() {
             commands::notifications::notifications_set_muted,
             #[cfg(debug_assertions)]
             sample::dev_sample_run,
+            commands::discover::discover_tools,
+            commands::discover::discover_tool,
+            commands::discover::discover_open_repo,
+            commands::discover::discover_articles,
+            commands::discover::discover_article,
+            commands::discover::discover_open_article,
+            commands::tools::tools_installed,
+            commands::tools::tools_check_updates,
+            commands::tools::tool_install_prepare,
+            commands::tools::tool_install_confirm,
+            commands::tools::tool_install_cancel,
+            commands::tools::tool_set_enabled,
+            commands::tools::tool_uninstall,
+            commands::tools::tool_open,
+            commands::tools::tool_close,
+            commands::tools::tool_call,
+            #[cfg(debug_assertions)]
+            commands::tools::dev_tool_load,
+            #[cfg(debug_assertions)]
+            commands::tools::dev_tool_reload,
+            #[cfg(feature = "frame-probe")]
+            probe::probe_canary,
+            #[cfg(feature = "frame-probe")]
+            probe::probe_report,
         ])
         .build(context)
         .expect("error while building the TekWorks app")
@@ -211,6 +249,34 @@ pub fn run() {
             RunEvent::Reopen { .. } => window::show(handle),
             _ => {}
         });
+}
+
+/// Scheduled checks of installed tools, while the app runs.
+async fn monitor_cycle(app: tauri::AppHandle) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let tools = app.state::<AppState>().tools.clone();
+        if let Err(e) = tools.run_monitors().await {
+            tracing::warn!("monitors: {e}");
+        }
+    }
+}
+
+/// Whether premium tools are still the member's to use, now and then.
+async fn access_cycle(app: tauri::AppHandle) {
+    tokio::time::sleep(Duration::from_secs(30)).await;
+
+    loop {
+        let state = app.state::<AppState>();
+        let tools = state.tools.clone();
+        if tools.has_premium()
+            && state.api.status().signed_in
+            && let Err(e) = state::watching_auth(&app, &state, tools.check_updates()).await
+        {
+            tracing::warn!("tool access check: {e}");
+        }
+        tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
+    }
 }
 
 /// Retention, the sync queue, heartbeats and website notifications.

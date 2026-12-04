@@ -1,0 +1,148 @@
+# Writing a tool
+
+The rules are in [tools-contract.md](tools-contract.md). This is how to build, pack and sign one. `examples/sample-tool` and `examples/sample-addon` are small working examples; `sdk/tekworks.d.ts` types the API.
+
+## Layout
+
+```
+my-tool/
+  tool.json
+  icon.png        optional, PNG, at most 256 KiB
+  ui/
+    index.html
+    ...           your scripts, styles, images, fonts
+```
+
+Only these three go into a package; anything else in the folder (sources, `node_modules`) is left out. Build whatever you like into `ui/`.
+
+```json
+{
+    "manifestVersion": 1,
+    "id": "my-tool",
+    "name": "My tool",
+    "version": "1.0.0",
+    "summary": "One line.",
+    "author": "You",
+    "minAppVersion": "0.1.0",
+    "entry": "ui/index.html",
+    "category": "network/diagnostics",
+    "permissions": ["net.http"],
+    "data": {
+        "declarationVersion": 1,
+        "web": false,
+        "types": [{ "id": "results", "name": "Results", "description": "Exactly what each record holds." }]
+    },
+    "extensionPoints": [],
+    "addon": null
+}
+```
+
+- Unknown fields are refused.
+- `category` (optional) is where the tool appears in the sidebar: `group` or `group/sub-group`, in lower case, digits and `-`. Names and icons the app knows are in `src/lib/tools/categories.ts`; use one of those where it fits. Without it the tool is under **Other**.
+- `version` is plain `MAJOR.MINOR.PATCH`. A lower version is never installed over a higher one.
+- At most 18 data types. `alerts` and `monitor-results` are reserved. A tool with the `monitors` permission gets a `monitor-results` type from the app, with the app's own description.
+- With `web: true` the member may turn on web sync per data type, and alerts. Raise `declarationVersion` whenever what a type holds changes.
+- File names are printable ASCII without `< > : " | ? * \ % #`, no component starts with a space or ends with a space or dot, no Windows device names, and no two names differ only in case. At most 200 characters and 12 levels.
+- 20 MiB packed, 60 MiB unpacked, 2000 entries.
+
+## The page
+
+TekWorks frames `entry` and adds the SDK (`window.tw`) before your first script. Do not bundle `sdk/tekworks.js`.
+
+The page's policy allows only its own files:
+
+- no inline `<script>`, no `eval`, no inline event handlers (`onclick="..."`); inline styles are fine;
+- no network of any kind: use `tw.net`;
+- no cookies, `localStorage`, IndexedDB or service workers: use `tw.storage`;
+- no form submission, popups, `alert`/`confirm`, downloads or navigation: use buttons and `tw.files.save`;
+- relative URLs for your own files; module scripts work.
+
+Follow the theme with `:root[data-theme="dark"]` and size in `rem`: the SDK sets the attribute and the root font size from the app's settings. Treat everything that came from the network as text, never as HTML.
+
+## Functions
+
+Every call returns a promise; a failure rejects with `{ code, message }`. Permissions are checked by the app on each call.
+
+| Function | Needs |
+| --- | --- |
+| `tw.app.info()` | |
+| `tw.storage.put/query/delete`, `tw.storage.kv.get/set/delete` | |
+| `tw.net.resolve` | `net.dns` |
+| `tw.net.tcpConnect` | `net.tcp` |
+| `tw.net.http` (GET and HEAD) | `net.http` |
+| `tw.alerts.raise` | `notifications` |
+| `tw.monitors.set/list/remove` | `monitors`, plus the net permission of the kind |
+| `tw.files.save` | `files.save` |
+| `tw.sync.status/request` | |
+
+Limits:
+
+- Net operations: 8 at once, bursts of 60 then 10 a second; timeout 100 ms to 30 s; response body 256 KiB (`truncated`). Redirects are returned, not followed. `Host`, `User-Agent` and connection headers cannot be set.
+- A name is resolved once and the connection goes to that answer. Without `net.private`, a name with any local address is refused (`blocked_address`). Multicast and broadcast are never reachable.
+- Storage: a record is an object of at most 4 KiB, series at most 120 characters; 200 000 records per tool (oldest go first); 500 keys of at most 16 KiB.
+- Alerts: bursts of 10, then one every 6 seconds. Monitors: 50, every 30 s at most. Saved files: 10 MiB.
+
+Monitors run while TekWorks runs, whether or not the tool is open. They never turn on background running.
+
+## Add-ons
+
+An add-on has `addon` and no `entry`, with `data.types` and `extensionPoints` empty or left out:
+
+```json
+"addon": {
+    "target": "my-tool",
+    "targetVersions": { "min": "1.0.0", "below": "2.0.0" },
+    "entry": "ui/addon.js",
+    "uses": ["result-details"]
+}
+```
+
+Its script runs in the target's page after the target's scripts, shares its data, and while enabled both have both permission sets. It may ask for `monitors` only if the target does. The tool offers points and the add-on contributes to them; either may run first:
+
+```js
+// tool
+tw.extensions.on("result-details", (contribution) => { ... });
+// add-on
+tw.extensions.add("result-details", { ... });
+```
+
+## Developer mode
+
+Debug builds of the app only (`npm run desktop`): load the unpacked folder from the app (`dev_tool_load`), approve its permissions, and use reload after editing. Reload refuses added permissions; load the folder again to approve them. Release builds have no unsigned path and drop developer-mode tools.
+
+## Packing and signing
+
+```sh
+node scripts/pack-tool.mjs path/to/my-tool            # writes tool-packages/
+node scripts/pack-tool.mjs path/to/my-tool --out dir --key file
+```
+
+It writes `<id>-<version>.twtool` and `.twtool.sig`: upload both on the website to publish. The signature is minisign's, as `tauri signer sign` produces, made with the TekWorks **tools** key (default `~/.tauri/tekworks-tools.key`, or `TEKWORKS_TOOLS_KEY`; password in `TEKWORKS_TOOLS_KEY_PASSWORD`). The app verifies it against `src-tauri/tools.pub` before reading the package, so a package signed with any other key does not install. The key stays off servers and out of repositories.
+
+For your own builds, make a key with `npx tauri signer generate` and build the app with `TEKWORKS_TOOLS_PUBKEY` set to its public half.
+
+Check what you packed against the app's own rules:
+
+```sh
+cd src-tauri && TEKWORKS_PACKED="$PWD/../tool-packages" cargo test -p tekworks-core packed -- --ignored
+```
+
+## The sandbox
+
+A tool page is an `<iframe sandbox="allow-scripts">` on the `twtool:` protocol. What keeps it there (`src-tauri/src/frames.rs`):
+
+1. An opaque origin, from the attribute and again from the response's CSP.
+2. A CSP whose only sources are the session's own folder, with `connect-src 'none'`. The folder's name is random per opening.
+3. The app's CSP `frame-src`, so the frame cannot navigate anywhere else.
+4. Tauri's invoke key, which only the top frame is given.
+5. Linux: Tauri's `ipc` message handler, which WebKitGTK offers to every frame, is removed.
+6. Linux: link preconnect, preload, prefetch and WebRTC are switched off. If preconnect cannot be, no tool opens.
+7. Linux: a tool page is refused as the top document.
+
+`scripts/frame-probe.sh` checks this on the real webview (Linux, `xvfb-run`): a hostile tool, told the invoke key, tries IPC, the network, other tools, the app and the disk. A control run with the app's own protections off must leak, and the real run must not. Run it after changing Tauri, wry, the CSPs or the protocol.
+
+**Open gap.** A `<link rel="dns-prefetch">` added by script makes WebKit resolve the name. Nothing is connected or sent to it, but the name itself reaches DNS, so a tool could pass data out in host names. The probe fails on this unless run with `PROBE_ALLOW_DNS_GAP=1`. WebKit skips DNS prefetch when the system's proxy resolver reports a proxy; the app does not rely on that.
+
+**Not verified.** Windows and macOS have not been probed; steps 5 to 7 are Linux only.
+
+A tool shares the app's web process: one that loops forever freezes the window.

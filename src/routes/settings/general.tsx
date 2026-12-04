@@ -7,7 +7,7 @@ import { useSettings } from '~/lib/settings/context'
 
 const AUTOSTART = ['autostart']
 
-/** Everything that lets TekWorks run without a window in front of you. */
+/** Everything that lets TekWorks Central run without a window in front of you. */
 export function General() {
     const { settings, patch } = useSettings()
     const client = useQueryClient()
@@ -28,12 +28,12 @@ export function General() {
             {error && <Notice tone="danger">{messageOf(error)}</Notice>}
             <Section title="Background">
                 <Row
-                    label="Local alerts only run while TekWorks is running"
+                    label="Local alerts only run while TekWorks Central is running"
                     hint="These options keep it running. All are off unless you turn them on."
                 />
                 <Row
                     label="Start at login"
-                    hint="Launch TekWorks when you sign in to this computer."
+                    hint="Launch TekWorks Central when you sign in to this computer."
                 >
                     <Switch
                         label="Start at login"
@@ -44,7 +44,7 @@ export function General() {
                 </Row>
                 <Row
                     label="Close to tray"
-                    hint="The close button hides the window and TekWorks keeps running, with a tray icon."
+                    hint="The close button hides the window and TekWorks Central keeps running, with a tray icon."
                 >
                     <Switch
                         label="Close to tray"
@@ -54,7 +54,7 @@ export function General() {
                 </Row>
                 <Row
                     label="Start minimised to tray"
-                    hint="Start hidden with a tray icon, or minimised if this computer has no tray. Launching TekWorks again brings the window back."
+                    hint="Start hidden with a tray icon, or minimised if this computer has no tray. Launching TekWorks Central again brings the window back."
                 >
                     <Switch
                         label="Start minimised to tray"

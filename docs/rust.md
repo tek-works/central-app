@@ -6,9 +6,9 @@ The contract is `docs/contract.md`; this is how it is built.
 
 | Path | What |
 | --- | --- |
-| `src-tauri/core` (`tekworks-core`) | API client, auth, secure store, settings, updater resolution and memory, activity log, crash log, window geometry; `data/`: tool storage, consent, sync queue, notifications. No Tauri. |
+| `src-tauri/core` (`tekworks-core`) | API client, auth, secure store, settings, updater resolution and memory, activity log, crash log, window geometry; `data/`: tool storage, consent, sync queue, notifications; `tools/`: catalogue, packages, install and approval, host functions, address checks, monitors. No Tauri. |
 | `src-tauri/src` | The shell: IPC commands, tray, window, deep link, plugins. |
-| `src-tauri/capabilities` | What the webview may call besides the app's own commands: listening for events and its title bar's window actions. |
+| `src-tauri/capabilities` | What the main window may call: listening for events, its title bar's window actions and the app's own commands, each named (the list is in `build.rs`). A new command goes in both. |
 
 ## Developing
 
@@ -41,6 +41,7 @@ Linux paths; the platform equivalents elsewhere.
 | Settings | `~/.config/net.tekworks.desktop/settings.json` |
 | Window geometry | `…/net.tekworks.desktop/window.json` |
 | Tool data, consent, sync queue, notifications, deviceId | `…/net.tekworks.desktop/data.db` (SQLite, mode 600, **not encrypted**) |
+| Installed tools and `installed.json` | `…/net.tekworks.desktop/tools/` |
 | Update memory (closed notice, attempted version, restart state) | `…/net.tekworks.desktop/update.json` |
 | Activity log | `…/net.tekworks.desktop/logs/activity.log` (1 MiB, one rotation) |
 | Crash log | `…/net.tekworks.desktop/crash.log` |
@@ -72,6 +73,16 @@ ended by the server, `auth-changed` is emitted as well.
   restarting discards the download.
 - A build that cannot install (no key, a debug or unpackaged build) still reports
   whether a newer version is published, with `canInstall: false`.
+
+## Tools
+
+How to write one, and what the sandbox does and does not hold, is in
+[tools.md](tools.md). Run `scripts/frame-probe.sh` after changing Tauri, wry,
+a CSP or `frames.rs`.
+
+- The shell calls `Tools::run_monitors` every 5 s and re-checks premium access
+  every 6 h.
+- Linux needs WebKitGTK 2.42 or newer to build and to open tools.
 
 ## Data, sync and updates
 

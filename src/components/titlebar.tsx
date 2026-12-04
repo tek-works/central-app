@@ -7,7 +7,7 @@ import { Copy, Minus, Square, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { useAppInfo } from '~/lib/app-info'
-import { Mark, Wordmark } from './brand'
+import { CentralLogo, Mark } from './brand'
 
 const report = (err: unknown) => console.error('[window]', err)
 
@@ -125,7 +125,7 @@ export function Titlebar() {
                 className={`flex min-w-0 flex-1 items-center gap-2 px-3 *:pointer-events-none ${macos ? 'justify-end' : ''}`}
             >
                 <Mark />
-                <Wordmark className="text-xs" />
+                <CentralLogo />
                 {info?.debug && (
                     <span className="truncate rounded bg-accent/15 px-1.5 font-mono text-[0.625rem] text-accent">
                         {info.apiBase.replace(/^https?:\/\//, '')}

@@ -20,6 +20,7 @@ const FALLBACK: Settings = {
     nativeDecorations: false,
     alwaysOnTop: false,
     sidebarCollapsed: false,
+    sidebarClosedGroups: [],
     autoCheckUpdates: false,
     autoInstallUpdates: false,
     updateChannel: 'stable',

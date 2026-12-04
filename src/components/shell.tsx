@@ -1,16 +1,17 @@
-import { useContext, useEffect } from 'react'
+import { Suspense, useContext, useEffect } from 'react'
 import { Outlet, useNavigate } from 'react-router'
 
 import { useAppInfo } from '~/lib/app-info'
 import { useAuth } from '~/lib/auth/context'
 import { useDataEvents } from '~/lib/data/queries'
 import { events } from '~/lib/ipc/commands'
+import { useToolEvents } from '~/lib/tools/queries'
 import { useSettings } from '~/lib/settings/context'
 import { UpdateContext } from '~/lib/update/context'
 import { Sidebar } from './sidebar'
 import { SignInDialog } from './sign-in-dialog'
 import { ResizeEdges, Titlebar } from './titlebar'
-import { Notice } from './ui'
+import { Loading, Notice } from './ui'
 import { UpdateBanner } from './update-banner'
 
 export function Shell() {
@@ -22,6 +23,7 @@ export function Shell() {
     const framed = !settings.nativeDecorations
 
     useDataEvents()
+    useToolEvents()
     // The tray menu and notification clicks.
     useEffect(() => events.navigate((route) => void navigate(route)), [navigate])
     const updates = useContext(UpdateContext)
@@ -49,7 +51,9 @@ export function Shell() {
                             </div>
                         )}
                         <main className="min-h-0 flex-1">
-                            <Outlet />
+                            <Suspense fallback={<Loading />}>
+                                <Outlet />
+                            </Suspense>
                         </main>
                     </div>
                 </div>

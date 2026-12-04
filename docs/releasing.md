@@ -6,11 +6,11 @@ there.
 
 | File | What |
 | --- | --- |
-| `TekWorks_<v>_amd64.AppImage` + `.sig` | Linux, any distribution |
-| `TekWorks_<v>_amd64.deb` + `.sig` | Debian and Ubuntu |
-| `TekWorks_<v>_x64-setup.exe` + `.sig` | Windows (NSIS) |
-| `TekWorks_<v>_universal.app.tar.gz` + `.sig` | macOS updates |
-| `TekWorks_<v>_universal.dmg` | macOS first install |
+| `TekWorks-Central_<v>_amd64.AppImage` + `.sig` | Linux, any distribution |
+| `TekWorks-Central_<v>_amd64.deb` + `.sig` | Debian and Ubuntu |
+| `TekWorks-Central_<v>_x64-setup.exe` + `.sig` | Windows (NSIS) |
+| `TekWorks-Central_<v>_universal.app.tar.gz` + `.sig` | macOS updates |
+| `TekWorks-Central_<v>_universal.dmg` | macOS first install |
 | `latest.json` | stable channel (not written for pre-releases) |
 | `latest-beta.json` | beta channel (written for every release) |
 

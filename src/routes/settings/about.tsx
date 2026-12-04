@@ -1,5 +1,5 @@
 import { SiteButton } from '~/components/site-button'
-import { Mark, Wordmark } from '~/components/brand'
+import { CentralLogo, Mark, Wordmark } from '~/components/brand'
 import { Notice, Row, Section } from '~/components/ui'
 import { useAppInfo } from '~/lib/app-info'
 import { messageOf } from '~/lib/ipc'
@@ -21,7 +21,10 @@ export function About() {
             <Section>
                 <div className="flex items-center gap-3 p-3">
                     <Mark className="size-10" />
-                    <Wordmark className="text-xl" />
+                    <div className="flex flex-col items-start gap-1">
+                        <Wordmark className="text-xl leading-none" />
+                        <CentralLogo />
+                    </div>
                 </div>
                 {facts.map(([label, value]) => (
                     <Row key={label} label={label}>

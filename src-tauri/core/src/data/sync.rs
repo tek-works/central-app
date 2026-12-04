@@ -1145,6 +1145,36 @@ impl Hub {
         Ok(())
     }
 
+    /// The member stopped a monitored tool on purpose: turn its silence alarm
+    /// off, as signing out does. Best effort and never a `PUT`.
+    pub async fn pause_heartbeat(&self, tool: &str) -> AppResult<()> {
+        let _net = self.net.lock().await;
+        let Some(account) = self.api.account_id() else {
+            return Ok(());
+        };
+        let armed = consent_of(&self.db(), &account, tool)?.is_some_and(|c| {
+            c.on() && !c.heartbeat_paused && c.snapshot.is_some_and(|s| s.heartbeat_sec.is_some())
+        });
+        if !armed {
+            return Ok(());
+        }
+
+        let body = json!({ "deviceId": self.device_id, "toolIds": [tool] });
+        let path = "/sync/heartbeat/stop";
+        if let Reply::Ok(_) = self
+            .call(&account, Method::POST, path, &[], Some(&body))
+            .await?
+        {
+            self.db().execute(
+                "UPDATE consent SET heartbeat_paused = 1 WHERE account = ?1 AND tool_id = ?2",
+                params![account, tool],
+            )?;
+            self.emit(Event::Data);
+        }
+
+        Ok(())
+    }
+
     /// The member signed out on purpose: drop what was waiting to be sent and
     /// their website notifications. Consent itself is theirs and remains.
     pub fn after_sign_out(&self, account: &str) -> AppResult<()> {

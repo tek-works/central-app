@@ -8,8 +8,9 @@ import { useMe } from '~/lib/account/queries'
 import { useAppInfo } from '~/lib/app-info'
 import { useAuth } from '~/lib/auth/context'
 import { formatCents } from '~/lib/format'
+import { disabledText } from '~/lib/tools/describe'
+import { useInstalledTools } from '~/lib/tools/queries'
 import { useUpdates } from '~/lib/update/context'
-import { tools } from '~/tools/registry'
 
 function Status() {
     const {
@@ -116,37 +117,56 @@ function Status() {
     )
 }
 
+function Tools() {
+    const installed = useInstalledTools().data
+    const tools = installed?.filter((tool) => tool.addonFor === null)
+    const browse = (
+        <Link to="/discover" className="text-xs font-semibold text-brand hover:underline">
+            Discover tools
+        </Link>
+    )
+
+    if (!tools) return null
+    if (tools.length === 0) {
+        return (
+            <section className="flex flex-col gap-1.5">
+                <h2 className="flex min-h-6 items-center text-[0.6875rem] tracking-[0.14em] text-fg-dim uppercase">
+                    Tools
+                </h2>
+                <EmptyState icon={Wrench} title="No tools yet" action={browse}>
+                    Tools you install appear here and in the sidebar.
+                </EmptyState>
+            </section>
+        )
+    }
+    return (
+        <Section title="Tools" actions={browse}>
+            {tools.map((tool) => (
+                <Row
+                    key={tool.id}
+                    label={tool.name}
+                    hint={disabledText(tool) ?? tool.summary}
+                >
+                    <Link
+                        to={`/tools/${tool.id}`}
+                        className="text-xs font-semibold text-brand hover:underline"
+                    >
+                        Open
+                    </Link>
+                </Row>
+            ))}
+        </Section>
+    )
+}
+
 export function Home() {
     const { user } = useAuth()
     const first = user?.name?.split(' ')[0] ?? user?.username
 
     return (
-        <Page title={first ? `Welcome, ${first}` : 'Welcome to TekWorks'}>
+        <Page title={first ? `Welcome, ${first}` : 'Welcome to TekWorks Central'}>
             <Status />
-            {tools.length === 0 ? (
-                <section className="flex flex-col gap-1.5">
-                    <h2 className="flex min-h-6 items-center text-[0.6875rem] tracking-[0.14em] text-fg-dim uppercase">
-                        Tools
-                    </h2>
-                    <EmptyState icon={Wrench} title="No tools yet">
-                        TekWorks tools will appear here and in the sidebar as they are
-                        added in app updates.
-                    </EmptyState>
-                </section>
-            ) : (
-                <Section title="Tools">
-                    {tools.map((tool) => (
-                        <Row key={tool.id} label={tool.name} hint={tool.description}>
-                            <Link
-                                to={`/tools/${tool.id}`}
-                                className="text-xs font-semibold text-brand hover:underline"
-                            >
-                                Open
-                            </Link>
-                        </Row>
-                    ))}
-                </Section>
-            )}
+            <Tools />
         </Page>
     )
 }

@@ -1,6 +1,6 @@
 {
     "$schema": "https://schema.tauri.app/config/2",
-    "productName": "TekWorks",
+    "productName": "TekWorks Central",
     "mainBinaryName": "tekworks",
     "version": "0.1.0",
     "identifier": "net.tekworks.desktop",
@@ -15,7 +15,7 @@
             {
                 "label": "main",
                 "create": false,
-                "title": "TekWorks",
+                "title": "TekWorks Central",
                 "width": 1100,
                 "height": 720,
                 "minWidth": 720,
@@ -34,7 +34,7 @@
                 "font-src": "'self' data:",
                 "img-src": "'self' data: https:",
                 "connect-src": "ipc: http://ipc.localhost",
-                "frame-src": "'none'",
+                "frame-src": "twtool://localhost http://twtool.localhost",
                 "object-src": "'none'",
                 "base-uri": "'self'",
                 "form-action": "'none'"
@@ -61,6 +61,13 @@
             "icons/icon.icns",
             "icons/icon.ico"
         ],
+        "linux": {
+            "deb": {
+                "conflicts": ["tek-works"],
+                "replaces": ["tek-works"],
+                "provides": ["tek-works"]
+            }
+        },
         "macOS": { "minimumSystemVersion": "10.15" },
         "iOS": { "minimumSystemVersion": "13.0" },
         "android": { "minSdkVersion": 24 }

@@ -31,7 +31,7 @@ export function UpdateBanner() {
             <Download aria-hidden className="size-3.5 shrink-0 text-brand" />
             <p className="mr-auto min-w-0">
                 {banner.kind === 'auto' &&
-                    `Updating to version ${banner.version}.${percent} TekWorks restarts by itself when ready.${password}`}
+                    `Updating to version ${banner.version}.${percent} TekWorks Central restarts by itself when ready.${password}`}
                 {banner.kind === 'installing' &&
                     `${windows ? 'Downloading' : 'Installing'} version ${banner.version}…${percent}${password}`}
                 {banner.kind === 'ready' &&

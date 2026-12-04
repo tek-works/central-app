@@ -132,3 +132,72 @@
     user-select: text;
     cursor: auto;
 }
+
+/* Catalogue and article text. */
+@layer components {
+    .markdown {
+        @apply flex flex-col gap-2.5 break-words text-fg-muted;
+        line-height: 1.6;
+    }
+
+    .markdown :is(h1, h2, h3, h4) {
+        @apply mt-1.5 font-display font-semibold text-fg;
+    }
+
+    .markdown h1 {
+        font-size: 1.0625rem;
+    }
+
+    .markdown h2 {
+        font-size: 0.9375rem;
+    }
+
+    .markdown ul {
+        @apply list-disc pl-5;
+    }
+
+    .markdown ol {
+        @apply list-decimal pl-5;
+    }
+
+    .markdown .contains-task-list {
+        @apply list-none pl-1;
+    }
+
+    .markdown strong {
+        @apply font-semibold text-fg;
+    }
+
+    .markdown code {
+        @apply rounded bg-surface-2 px-1 font-mono text-[0.75rem];
+    }
+
+    .markdown pre {
+        @apply overflow-x-auto rounded-lg border border-border bg-bg-alt p-3;
+    }
+
+    .markdown pre code {
+        @apply bg-transparent p-0;
+    }
+
+    .markdown blockquote {
+        @apply border-l-2 border-border-strong pl-3;
+    }
+
+    .markdown img {
+        @apply max-w-full rounded-lg;
+    }
+
+    .markdown th,
+    .markdown td {
+        @apply border border-border px-2.5 py-1 text-left;
+    }
+
+    .markdown hr {
+        @apply border-border;
+    }
+
+    .markdown .sr-only {
+        @apply sr-only;
+    }
+}

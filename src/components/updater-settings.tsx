@@ -19,7 +19,7 @@ export function UpdaterSettings() {
     const { status, installed } = updates
     const behaviour = info?.updateBehaviour
     const autoHint = [
-        'Downloads, installs and restarts TekWorks on its own, without asking, also while it is minimised or in the tray.',
+        'Downloads, installs and restarts TekWorks Central on its own, without asking, also while it is minimised or in the tray.',
         behaviour === 'password' &&
             'Here the system asks for the administrator password; if you cancel, that version is not tried again.',
         behaviour === 'onRestart' && 'The installer runs during that restart.',
@@ -33,7 +33,7 @@ export function UpdaterSettings() {
                 <Row
                     label={
                         <span className="flex items-center gap-2">
-                            TekWorks {info?.version ?? status?.currentVersion}
+                            TekWorks Central {info?.version ?? status?.currentVersion}
                             {installed ? (
                                 <Badge tone="warning">Restart to finish</Badge>
                             ) : status?.available ? (

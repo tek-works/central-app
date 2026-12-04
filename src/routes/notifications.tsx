@@ -18,7 +18,7 @@ import { formatDateTime } from '~/lib/format'
 import { messageOf } from '~/lib/ipc'
 import { ipc } from '~/lib/ipc/commands'
 import type { Notification } from '~/lib/ipc/schemas'
-import { findTool } from '~/tools/registry'
+import { useInstalledTools } from '~/lib/tools/queries'
 
 const SEVERITY: Record<Notification['severity'], { tone: Tone; label: string }> = {
     info: { tone: 'muted', label: 'Info' },
@@ -36,7 +36,9 @@ function Item({
     onOpen: () => void
 }) {
     const { tone, label } = SEVERITY[item.severity]
-    const tool = findTool(item.toolId ?? undefined)
+    const tool = useInstalledTools().data?.find(
+        (other) => other.id === item.toolId && other.addonFor === null
+    )
 
     return (
         <article className="flex flex-wrap items-start gap-x-3 gap-y-1.5 px-3 py-2">
@@ -62,7 +64,7 @@ function Item({
                     {formatDateTime(item.createdAt)} ·{' '}
                     {item.source === 'web'
                         ? 'TekWorks website'
-                        : (item.toolName ?? 'TekWorks on this computer')}
+                        : (item.toolName ?? 'TekWorks Central on this computer')}
                 </p>
             </div>
             {tool && (
@@ -154,7 +156,7 @@ export function Notifications() {
                 <Loading />
             ) : items.length === 0 ? (
                 <EmptyState icon={Bell} title="Nothing yet">
-                    Alerts from your tools appear here while TekWorks is running.
+                    Alerts from your tools appear here while TekWorks Central is running.
                 </EmptyState>
             ) : (
                 <Section>

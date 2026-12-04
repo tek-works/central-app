@@ -18,6 +18,7 @@
  * Updates (with `update`):
  *   autoupdate  installing by itself      autofail    that did not take effect
  *   deb         password wording          windows     installs on restart
+ * Discover and tools have their own list in mock-tools.ts.
  */
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
@@ -34,6 +35,7 @@ import type {
     ToolData,
     User,
 } from '../lib/ipc/schemas'
+import { toolCommands } from './mock-tools'
 
 const DEFAULTS: Settings = {
     theme: 'dark',
@@ -45,6 +47,7 @@ const DEFAULTS: Settings = {
     nativeDecorations: false,
     alwaysOnTop: false,
     sidebarCollapsed: false,
+    sidebarClosedGroups: [],
     autoCheckUpdates: true,
     autoInstallUpdates: false,
     updateChannel: 'stable',
@@ -379,12 +382,13 @@ export function installMock(): void {
     }
 
     const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
+        ...toolCommands(query, () => auth.signedIn),
         app_info: () => ({
             version: '0.1.0',
             platform: 'linux',
             arch: 'x86_64',
             apiBase: 'https://central.tekworks.net',
-            debug: false,
+            debug: has('dev'),
             updateBehaviour: has('windows')
                 ? 'onRestart'
                 : has('deb')
@@ -478,7 +482,8 @@ export function installMock(): void {
             unavailable()
             return {
                 toolId: args.toolId,
-                toolName: 'Sample monitor',
+                toolName:
+                    tools.find((t) => t.id === args.toolId)?.name ?? String(args.toolId),
                 declarationVersion: 1,
                 accountId: USER.id,
                 deviceName: 'workstation',

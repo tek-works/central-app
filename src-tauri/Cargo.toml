@@ -27,12 +27,18 @@ publish.workspace = true
 name = "tekworks_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# The sandbox check on the real webview (scripts/frame-probe.sh). Never on in a
+# release.
+frame-probe = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tekworks-core = { path = "core", features = ["os-keyring"] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tokio = { version = "1", features = ["sync", "time"] }
 serde = { version = "1", features = ["derive"] }
@@ -40,6 +46,12 @@ serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tauri-plugin-notification = "2.8"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The version wry uses; see `frames::harden`.
+# 2.42 for the feature switches. See `frames::harden`.
+webkit2gtk = { version = "3", features = ["v2_40"] }
+webkit2gtk-sys = { version = "3", features = ["v2_42"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 tauri-plugin-autostart = "2"

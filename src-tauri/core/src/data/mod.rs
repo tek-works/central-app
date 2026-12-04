@@ -12,6 +12,7 @@
 //! This module is the local half; [`sync`] is the network half.
 
 mod db;
+mod local;
 mod sync;
 mod types;
 
@@ -28,6 +29,7 @@ use serde_json::{Value, json};
 use crate::api::ApiClient;
 use crate::error::{AppError, AppResult};
 
+pub use local::{MonitorRow, Page, Query};
 pub use types::*;
 
 /// Oldest entries are dropped past this, per account and tool. A server limit
@@ -215,7 +217,7 @@ impl Hub {
         self.installed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn now(&self) -> i64 {
+    pub(crate) fn now(&self) -> i64 {
         (self.clock)()
     }
 
@@ -306,13 +308,30 @@ impl Hub {
         let mut db = self.db();
         let tx = db.transaction()?;
 
-        for table in ["records", "coverage", "queue", "consent", "notifications"] {
+        for table in [
+            "records",
+            "coverage",
+            "queue",
+            "consent",
+            "notifications",
+            "kv",
+            "monitors",
+        ] {
             tx.execute(&format!("DELETE FROM {table} WHERE tool_id = ?1"), [id])?;
         }
         tx.execute("DELETE FROM tools WHERE id = ?1", [id])?;
         tx.commit()?;
 
         Ok(())
+    }
+
+    /// Whether anything was ever consented to for a tool, by anyone here.
+    pub fn has_consent(&self, id: &str) -> AppResult<bool> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS (SELECT 1 FROM consent WHERE tool_id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?)
     }
 
     /// Drop the development stand-ins a debug build may have left behind.
@@ -385,7 +404,7 @@ impl Hub {
         {
             let mut db = self.db();
             let tx = db.transaction()?;
-            for table in ["records", "coverage", "queue", "notifications"] {
+            for table in ["records", "coverage", "queue", "notifications", "kv"] {
                 tx.execute(&format!("DELETE FROM {table} WHERE tool_id = ?1"), [tool])?;
             }
             tx.commit()?;

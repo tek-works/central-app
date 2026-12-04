@@ -35,6 +35,8 @@ pub struct Settings {
     pub native_decorations: bool,
     pub always_on_top: bool,
     pub sidebar_collapsed: bool,
+    /// Tool groups folded in the sidebar.
+    pub sidebar_closed_groups: Vec<String>,
     pub auto_check_updates: bool,
     pub auto_install_updates: bool,
     pub update_channel: UpdateChannel,
@@ -53,6 +55,7 @@ impl Default for Settings {
             native_decorations: false,
             always_on_top: false,
             sidebar_collapsed: false,
+            sidebar_closed_groups: Vec::new(),
             auto_check_updates: true,
             auto_install_updates: false,
             update_channel: UpdateChannel::Stable,
@@ -63,10 +66,15 @@ impl Default for Settings {
 
 pub const MIN_SCALE: f64 = 0.8;
 pub const MAX_SCALE: f64 = 1.5;
+const MAX_CLOSED_GROUPS: usize = 100;
+const MAX_GROUP_ID: usize = 80;
 
 impl Settings {
     fn clamped(mut self) -> Self {
         self.ui_scale = self.ui_scale.clamp(MIN_SCALE, MAX_SCALE);
+        self.sidebar_closed_groups
+            .retain(|g| g.len() <= MAX_GROUP_ID);
+        self.sidebar_closed_groups.truncate(MAX_CLOSED_GROUPS);
         self
     }
 
@@ -183,6 +191,7 @@ mod tests {
                 "closeToTray": false, "startMinimized": false,
                 "rememberWindow": true, "nativeDecorations": false,
                 "alwaysOnTop": false, "sidebarCollapsed": false,
+                "sidebarClosedGroups": [],
                 "autoCheckUpdates": true, "autoInstallUpdates": false,
                 "updateChannel": "stable", "logging": true
             })

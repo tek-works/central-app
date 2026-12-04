@@ -1,0 +1,25 @@
+{
+    "manifestVersion": 1,
+    "id": "sample-site-check",
+    "name": "Site check (sample)",
+    "version": "1.0.0",
+    "summary": "A small sample tool: check that a web page answers, keep the results and watch it.",
+    "author": "TekWorks",
+    "minAppVersion": "0.1.0",
+    "entry": "ui/index.html",
+    "category": "network/web",
+    "permissions": ["net.http", "notifications", "monitors", "files.save"],
+    "data": {
+        "declarationVersion": 1,
+        "web": true,
+        "types": [
+            {
+                "id": "checks",
+                "name": "Check results",
+                "description": "For each check you run by hand: the address, the status code, the response time and the time of the check."
+            }
+        ]
+    },
+    "extensionPoints": [{ "id": "result-details", "description": "Extra lines under the result of a check." }],
+    "addon": null
+}

@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::AppResult;
 
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 // `account` is '' for what belongs to the device rather than a member.
 const SCHEMA: &str = "
@@ -72,6 +72,20 @@ CREATE TABLE notifications (
 CREATE INDEX notifications_created ON notifications (created);
 ";
 
+/// Added in version 2: what installed tools keep besides records.
+const SCHEMA_2: &str = "
+CREATE TABLE kv (tool_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (tool_id, key));
+CREATE TABLE monitors (
+  tool_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  config TEXT NOT NULL,
+  down INTEGER,
+  failures INTEGER NOT NULL DEFAULT 0,
+  next_run INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (tool_id, id)
+);
+";
+
 fn prepare(path: &Path) -> Result<Connection, rusqlite::Error> {
     let db = Connection::open(path)?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -82,9 +96,10 @@ fn prepare(path: &Path) -> Result<Connection, rusqlite::Error> {
 
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
 
-    if version == 0 {
+    if version < VERSION {
+        let first = if version == 0 { SCHEMA } else { "" };
         db.execute_batch(&format!(
-            "BEGIN; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;"
+            "BEGIN; {first} {SCHEMA_2} PRAGMA user_version = {VERSION}; COMMIT;"
         ))?;
     }
 

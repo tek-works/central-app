@@ -10,6 +10,7 @@ use tekworks_core::api::ApiClient;
 use tekworks_core::data::Hub;
 use tekworks_core::logging::Audit;
 use tekworks_core::settings::SettingsStore;
+use tekworks_core::tools::{self, ToolEvent, Tools, net::SystemResolver};
 use tekworks_core::update_memory::{Launch, UpdateMemory};
 use tekworks_core::window::Geometry;
 
@@ -19,6 +20,8 @@ pub struct AppState {
     pub api: Arc<ApiClient>,
     /// Tool data, sync and notifications.
     pub hub: Arc<Hub>,
+    /// Installed tools and their frames.
+    pub tools: Arc<Tools>,
     /// Wakes the background cycle early.
     pub wake: tokio::sync::Notify,
     pub update_memory: UpdateMemory,
@@ -54,6 +57,19 @@ impl AppState {
             api.clone(),
             move |event| crate::notify::deliver(&events, event),
         )?);
+        let events = app.clone();
+        let tools = Arc::new(Tools::open(
+            tools::Config {
+                root: tools::tools_root(&data_dir, base),
+                public_key: tools_key().to_string(),
+                app_version: version.clone(),
+                frame_origin: crate::frames::origin().to_string(),
+            },
+            api.clone(),
+            hub.clone(),
+            Arc::new(SystemResolver),
+            move |event| tool_event(&events, event),
+        )?);
         let update_memory = UpdateMemory::load(data_dir.join("update.json"));
         let launch = update_memory.launched(&version, now_ms());
 
@@ -62,6 +78,7 @@ impl AppState {
             data_dir,
             api,
             hub,
+            tools,
             wake: Default::default(),
             update_memory,
             launch,
@@ -74,6 +91,28 @@ impl AppState {
             updates: Default::default(),
         })
     }
+}
+
+/// The key tool packages must be signed with: not the updater's. A build-time
+/// `TEKWORKS_TOOLS_PUBKEY` replaces it.
+fn tools_key() -> &'static str {
+    option_env!("TEKWORKS_TOOLS_PUBKEY")
+        .filter(|k| !k.trim().is_empty())
+        .unwrap_or(include_str!("../tools.pub"))
+}
+
+fn tool_event(app: &AppHandle, event: ToolEvent) {
+    let _ = match event {
+        ToolEvent::Changed => app.emit("tools-changed", ()),
+        ToolEvent::MonitorResult { tool_id, data } => app.emit(
+            "tool-event",
+            serde_json::json!({ "toolId": tool_id, "event": "monitor-result", "data": data }),
+        ),
+        ToolEvent::SyncRequest { tool_id } => app.emit(
+            "tool-sync-request",
+            serde_json::json!({ "toolId": tool_id }),
+        ),
+    };
 }
 
 pub fn now_ms() -> i64 {

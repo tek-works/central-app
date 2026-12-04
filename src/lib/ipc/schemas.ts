@@ -99,6 +99,7 @@ export const settingsSchema = z.object({
     nativeDecorations: z.boolean(),
     alwaysOnTop: z.boolean(),
     sidebarCollapsed: z.boolean(),
+    sidebarClosedGroups: z.array(z.string()),
     autoCheckUpdates: z.boolean(),
     autoInstallUpdates: z.boolean(),
     updateChannel: z.enum(['stable', 'beta']),
@@ -219,6 +220,142 @@ export const consentPromptSchema = z.object({
     heartbeatSec: z.number().int().nullable(),
 })
 
+/** Rust supplies the words for a permission; they are shown as they are. */
+export const permissionInfoSchema = z.object({
+    id: z.string(),
+    title: z.string(),
+    description: z.string(),
+})
+
+export const catalogueVersionSchema = z.object({
+    version: z.string(),
+    minAppVersion: z.string(),
+    permissions: z.array(permissionInfoSchema),
+    size: z.number(),
+    releasedAt: z.string(),
+    notes: z.string(),
+})
+
+const accessSchema = z.enum(['free', 'premium'])
+
+export const catalogueToolSchema = z.object({
+    id: z.string(),
+    name: z.string(),
+    summary: z.string(),
+    author: z.string(),
+    access: accessSchema,
+    entitled: z.boolean(),
+    addonFor: z.string().nullable(),
+    addonForName: z.string().nullable(),
+    iconUrl: z.string().nullable(),
+    hasRepo: z.boolean(),
+    latest: catalogueVersionSchema,
+    installedVersion: z.string().nullable(),
+    updateAvailable: z.boolean(),
+    compatible: z.boolean(),
+    canDownload: z.boolean(),
+})
+
+export const catalogueToolDetailSchema = catalogueToolSchema.extend({
+    description: z.string(),
+    versions: z.array(catalogueVersionSchema),
+})
+
+export const catalogueToolPageSchema = z.object({
+    items: z.array(catalogueToolSchema),
+    nextCursor: z.string().nullable(),
+})
+
+export const articleSummarySchema = z.object({
+    slug: z.string(),
+    title: z.string(),
+    summary: z.string(),
+    author: z.string(),
+    publishedAt: z.string(),
+    imageUrl: z.string().nullable(),
+    tags: z.array(z.string()),
+})
+
+export const articleSchema = articleSummarySchema.extend({
+    body: z.string(),
+    canOpen: z.boolean(),
+})
+
+export const articlePageSchema = z.object({
+    items: z.array(articleSummarySchema),
+    nextCursor: z.string().nullable(),
+})
+
+export const installedToolSchema = z.object({
+    id: z.string(),
+    name: z.string(),
+    version: z.string(),
+    summary: z.string(),
+    author: z.string(),
+    icon: z.string().nullable(),
+    access: accessSchema,
+    enabled: z.boolean(),
+    disabledReason: z
+        .enum([
+            'member',
+            'targetMissing',
+            'targetVersion',
+            'access',
+            'appTooOld',
+            'broken',
+        ])
+        .nullable(),
+    permissions: z.array(permissionInfoSchema),
+    addonFor: z.string().nullable(),
+    addons: z.array(z.string()),
+    updateVersion: z.string().nullable(),
+    dev: z.boolean(),
+    monitors: z.number().int(),
+    category: z.string().nullable(),
+})
+
+export const installedToolsSchema = z.array(installedToolSchema)
+
+export const installPlanSchema = z.object({
+    planId: z.string(),
+    toolId: z.string(),
+    name: z.string(),
+    version: z.string(),
+    summary: z.string(),
+    author: z.string(),
+    fromVersion: z.string().nullable(),
+    dev: z.boolean(),
+    size: z.number(),
+    permissions: z.array(permissionInfoSchema),
+    newPermissions: z.array(z.string()),
+    needsApproval: z.boolean(),
+    addon: z
+        .object({
+            targetId: z.string(),
+            targetName: z.string(),
+            combinedPermissions: z.array(permissionInfoSchema),
+        })
+        .nullable(),
+    addonsAffected: z.array(z.object({ id: z.string(), name: z.string() })),
+    dataTypes: z.array(dataTypeSchema),
+    webSupport: z.boolean(),
+    category: z.string().nullable(),
+})
+
+export const toolSessionSchema = z.object({
+    sessionId: z.string(),
+    toolId: z.string(),
+    url: z.string(),
+})
+
+export const toolEventSchema = z.object({
+    toolId: z.string(),
+    event: z.literal('monitor-result'),
+    data: z.unknown(),
+})
+
+export const toolSyncRequestSchema = z.object({ toolId: z.string() })
+
 export type AppInfo = z.infer<typeof appInfoSchema>
 export type User = z.infer<typeof userSchema>
 export type PendingLogin = z.infer<typeof pendingLoginSchema>
@@ -239,3 +376,12 @@ export type NotificationList = z.infer<typeof notificationListSchema>
 export type ToolData = z.infer<typeof toolDataSchema>
 export type Overview = z.infer<typeof overviewSchema>
 export type ConsentPrompt = z.infer<typeof consentPromptSchema>
+export type PermissionInfo = z.infer<typeof permissionInfoSchema>
+export type CatalogueTool = z.infer<typeof catalogueToolSchema>
+export type CatalogueToolDetail = z.infer<typeof catalogueToolDetailSchema>
+export type ArticleSummary = z.infer<typeof articleSummarySchema>
+export type Article = z.infer<typeof articleSchema>
+export type InstalledTool = z.infer<typeof installedToolSchema>
+export type InstallPlan = z.infer<typeof installPlanSchema>
+export type ToolSession = z.infer<typeof toolSessionSchema>
+export type ToolEvent = z.infer<typeof toolEventSchema>

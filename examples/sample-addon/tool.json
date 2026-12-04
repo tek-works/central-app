@@ -1,0 +1,18 @@
+{
+    "manifestVersion": 1,
+    "id": "sample-site-addresses",
+    "name": "Site addresses (sample add-on)",
+    "version": "1.0.0",
+    "summary": "A sample add-on for Site check: shows the addresses a checked host resolves to.",
+    "author": "TekWorks",
+    "minAppVersion": "0.1.0",
+    "permissions": ["net.dns"],
+    "data": { "declarationVersion": 1, "types": [], "web": false },
+    "extensionPoints": [],
+    "addon": {
+        "target": "sample-site-check",
+        "targetVersions": { "min": "1.0.0", "below": "2.0.0" },
+        "entry": "ui/addon.js",
+        "uses": ["result-details"]
+    }
+}

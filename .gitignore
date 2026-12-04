@@ -28,3 +28,6 @@ src-tauri/gen/apple/
 .vscode/*
 !.vscode/extensions.json
 .claude/
+
+# Output of scripts/pack-tool.mjs.
+tool-packages/

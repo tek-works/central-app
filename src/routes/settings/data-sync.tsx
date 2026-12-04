@@ -1,7 +1,5 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 
-import { ConsentDialog } from '~/components/consent-dialog'
 import {
     Badge,
     Button,
@@ -12,7 +10,7 @@ import {
     Section,
     Segmented,
 } from '~/components/ui'
-import { useAuth } from '~/lib/auth/context'
+import { useConsentFlow } from '~/lib/data/consent'
 import { describeCoverage, RETENTION_CHOICES } from '~/lib/data/describe'
 import { useOverview, useOverviewAction } from '~/lib/data/queries'
 import { formatDate, formatDateTime } from '~/lib/format'
@@ -267,7 +265,6 @@ function Tool({
 }
 
 export function DataSync() {
-    const { user } = useAuth()
     const overview = useOverview()
     const action = useOverviewAction()
     const data = overview.data
@@ -281,15 +278,7 @@ export function DataSync() {
         gcTime: 0,
     })
 
-    const prompt = useMutation({ mutationFn: ipc.syncConsentPrompt })
-    const accept = useMutation({
-        mutationFn: ipc.syncConsentAccept,
-        onSuccess: (next) => {
-            prompt.reset()
-            action.mutate(() => Promise.resolve(next))
-        },
-    })
-    const [reviewing, setReviewing] = useState<string | null>(null)
+    const consent = useConsentFlow()
 
     if (!data) {
         return overview.error ? (
@@ -299,9 +288,7 @@ export function DataSync() {
         )
     }
 
-    // A prompt for another account than the one signed in now is void.
-    const asked = prompt.data?.accountId === data.accountId ? prompt.data : undefined
-    const error = action.error ?? prompt.error
+    const error = action.error ?? consent.error
 
     return (
         <>
@@ -326,31 +313,11 @@ export function DataSync() {
                     tool={tool}
                     overview={data}
                     action={action}
-                    reviewing={prompt.isPending && reviewing === tool.id}
-                    onReview={() => {
-                        setReviewing(tool.id)
-                        accept.reset()
-                        prompt.mutate(tool.id)
-                    }}
+                    reviewing={consent.reviewing === tool.id}
+                    onReview={() => consent.review(tool.id)}
                 />
             ))}
-            {asked && (
-                <ConsentDialog
-                    prompt={asked}
-                    account={user?.email ?? user?.username ?? user?.name ?? 'signed in'}
-                    busy={accept.isPending}
-                    error={accept.error}
-                    onCancel={() => prompt.reset()}
-                    onAccept={(enabled) =>
-                        accept.mutate({
-                            toolId: asked.toolId,
-                            declarationVersion: asked.declarationVersion,
-                            accountId: asked.accountId,
-                            enabled,
-                        })
-                    }
-                />
-            )}
+            {consent.dialog}
         </>
     )
 }

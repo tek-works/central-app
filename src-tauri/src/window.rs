@@ -43,8 +43,12 @@ pub fn create(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .clone()
         .filter(|_| tauri::is_dev());
 
-    let builder = WebviewWindowBuilder::from_config(app, config)?
-        .on_navigation(move |url| is_app_url(url, dev_url.as_ref()));
+    // On Linux and macOS this is asked about frames too, so tool pages must
+    // pass here; Linux refuses one as the top document in `frames::harden`.
+    // On Windows it is asked about the top document only: tool pages must not.
+    let builder = WebviewWindowBuilder::from_config(app, config)?.on_navigation(move |url| {
+        is_app_url(url, dev_url.as_ref()) || (!cfg!(windows) && crate::frames::is_tool_url(url))
+    });
 
     #[cfg(desktop)]
     let builder = builder
@@ -52,6 +56,14 @@ pub fn create(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .always_on_top(settings.always_on_top);
 
     let window = builder.build()?;
+    #[cfg(feature = "frame-probe")]
+    let hardened = !crate::probe::control();
+    #[cfg(not(feature = "frame-probe"))]
+    let hardened = true;
+    if hardened {
+        let tools = state.tools.clone();
+        crate::frames::harden(&window, move || tools.sandbox_unavailable())?;
+    }
 
     #[cfg(desktop)]
     {

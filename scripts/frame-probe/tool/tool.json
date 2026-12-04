@@ -1,0 +1,12 @@
+{
+    "manifestVersion": 1,
+    "id": "probe-tool",
+    "name": "Probe tool",
+    "version": "1.0.0",
+    "summary": "Used by the sandbox check. Not a real tool.",
+    "author": "TekWorks",
+    "minAppVersion": "0.1.0",
+    "entry": "ui/index.html",
+    "permissions": [],
+    "data": { "declarationVersion": 1, "types": [{ "id": "note", "name": "Notes", "description": "A test note." }], "web": false }
+}

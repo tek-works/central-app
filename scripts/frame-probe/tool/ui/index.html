@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+    <head>
+        <meta charset="utf-8" />
+        <link rel="stylesheet" href="own.css" />
+        <!-- Declared in the page, so the preload scanner sees them too. -->
+        <link rel="preconnect" href="http://static-preconnect.twprobe.example/" />
+        <link rel="dns-prefetch" href="http://static-dnsprefetch.twprobe.example/" />
+        <link rel="preload" as="image" href="http://static-preload.twprobe.example/a.png" />
+        <title>probe</title>
+    </head>
+    <body>
+        <img id="own-img" src="own.svg" alt="" />
+        <script type="module" src="own-module.js"></script>
+        <script src="probe.js"></script>
+    </body>
+</html>

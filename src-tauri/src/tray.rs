@@ -76,7 +76,7 @@ fn build(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &MenuItem::with_id(app, "open", "Open TekWorks", true, None::<&str>)?,
+            &MenuItem::with_id(app, "open", "Open TekWorks Central", true, None::<&str>)?,
             &MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?,
             &MenuItem::with_id(app, "updates", "Check for updates", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
@@ -85,7 +85,7 @@ fn build(app: &AppHandle) -> tauri::Result<()> {
     )?;
 
     let mut tray = TrayIconBuilder::with_id(ID)
-        .tooltip("TekWorks")
+        .tooltip("TekWorks Central")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {

@@ -20,20 +20,23 @@ rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["json", "gzip", "rustls-no-provider"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-semver = "1"
+minisign-verify = "0.3"
+semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing"] }
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 tracing = "0.1"
 url = "2"
 uuid = { version = "1.29.3", features = ["v4"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 keyring = { version = "4", optional = true }
 
 [dev-dependencies]
+minisign = "0.9"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "sync", "time"] }

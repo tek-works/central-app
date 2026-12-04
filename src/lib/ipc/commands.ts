@@ -4,6 +4,15 @@ import { z } from 'zod'
 import { call, subscribe } from '.'
 import {
     appInfoSchema,
+    articlePageSchema,
+    articleSchema,
+    catalogueToolDetailSchema,
+    catalogueToolPageSchema,
+    installedToolsSchema,
+    installPlanSchema,
+    toolEventSchema,
+    toolSessionSchema,
+    toolSyncRequestSchema,
     authStatusSchema,
     consentPromptSchema,
     holdingPageSchema,
@@ -21,6 +30,7 @@ import {
     type AuthStatus,
     type Settings,
     type SitePage,
+    type ToolEvent,
     type UpdateAuto,
     type UpdateProgress,
 } from './schemas'
@@ -81,6 +91,40 @@ export const ipc = {
     notificationsOpen: (id: string) => call('notifications_open', none, { id }),
     notificationsSetMuted: (toolId: string | null, muted: boolean) =>
         call('notifications_set_muted', overviewSchema, { toolId, muted }),
+    discoverTools: (cursor: string | null, query: string | null) =>
+        call('discover_tools', catalogueToolPageSchema, { cursor, query }),
+    discoverTool: (toolId: string) =>
+        call('discover_tool', catalogueToolDetailSchema, { toolId }),
+    discoverOpenRepo: (toolId: string) => call('discover_open_repo', none, { toolId }),
+    discoverArticles: (cursor: string | null) =>
+        call('discover_articles', articlePageSchema, { cursor }),
+    discoverArticle: (slug: string) => call('discover_article', articleSchema, { slug }),
+    discoverOpenArticle: (slug: string) => call('discover_open_article', none, { slug }),
+
+    toolsInstalled: () => call('tools_installed', installedToolsSchema),
+    toolsCheckUpdates: () => call('tools_check_updates', installedToolsSchema),
+    toolInstallPrepare: (toolId: string, version: string | null) =>
+        call('tool_install_prepare', installPlanSchema, { toolId, version }),
+    toolInstallConfirm: (planId: string, permissions: string[]) =>
+        call('tool_install_confirm', installedToolsSchema, { planId, permissions }),
+    toolInstallCancel: (planId: string) => call('tool_install_cancel', none, { planId }),
+    toolSetEnabled: (toolId: string, enabled: boolean) =>
+        call('tool_set_enabled', installedToolsSchema, { toolId, enabled }),
+    toolUninstall: (args: {
+        toolId: string
+        deleteLocalData: boolean
+        deleteWebData: boolean
+    }) => call('tool_uninstall', installedToolsSchema, args),
+    toolOpen: (toolId: string) => call('tool_open', toolSessionSchema, { toolId }),
+    toolClose: (sessionId: string) => call('tool_close', none, { sessionId }),
+    /** The result is whatever the method returns; it only goes back to the frame. */
+    toolCall: (sessionId: string, method: string, params: object | null) =>
+        call('tool_call', z.unknown(), { sessionId, method, params }),
+    /** Debug builds only. */
+    devToolLoad: () => call('dev_tool_load', installPlanSchema.nullable()),
+    devToolReload: (toolId: string) =>
+        call('dev_tool_reload', installedToolsSchema, { toolId }),
+
     /** Debug builds only. */
     devSampleRun: (toolId: string, alert: boolean) =>
         call('dev_sample_run', none, { toolId, alert }),
@@ -98,6 +142,11 @@ export const events = {
     notificationsChanged: (on: () => void) =>
         subscribe('notifications-changed', z.unknown(), () => on()),
     dataChanged: (on: () => void) => subscribe('data-changed', z.unknown(), () => on()),
+    toolsChanged: (on: () => void) => subscribe('tools-changed', z.unknown(), () => on()),
+    toolEvent: (on: (event: ToolEvent) => void) =>
+        subscribe('tool-event', toolEventSchema, on),
+    toolSyncRequest: (on: (request: { toolId: string }) => void) =>
+        subscribe('tool-sync-request', toolSyncRequestSchema, on),
     updateProgress: (on: (progress: UpdateProgress) => void) =>
         subscribe('update-progress', updateProgressSchema, on),
     updateAuto: (on: (event: UpdateAuto) => void) =>

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Site check</title>
+        <link rel="stylesheet" href="style.css" />
+    </head>
+    <body>
+        <h1>Site check</h1>
+        <form id="form">
+            <input id="url" type="text" value="https://example.com/" aria-label="Address" spellcheck="false" />
+            <button type="button" id="check">Check now</button>
+            <button type="button" id="watch">Watch every 5 minutes</button>
+        </form>
+        <p id="status" role="status"></p>
+        <ul id="details"></ul>
+
+        <h2>Watching</h2>
+        <ul id="monitors"></ul>
+
+        <h2>History</h2>
+        <table>
+            <thead>
+                <tr><th>Time</th><th>Address</th><th>Status</th><th>ms</th></tr>
+            </thead>
+            <tbody id="history"></tbody>
+        </table>
+        <p>
+            <button type="button" id="export">Export CSV</button>
+            <button type="button" id="sync">Web sync...</button>
+        </p>
+
+        <!-- TekWorks adds the SDK (window.tw) itself. No inline script: the page's policy refuses it. -->
+        <script type="module" src="app.js"></script>
+    </body>
+</html>

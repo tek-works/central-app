@@ -6,7 +6,7 @@ The one document the server, the Rust shell (`src-tauri/`) and the React UI (`sr
 
 | Thing | Value |
 | --- | --- |
-| Product name | `TekWorks` |
+| Product name | `TekWorks Central` |
 | Bundle identifier | `net.tekworks.desktop` (also the credential store service name) |
 | Binary / npm name | `tekworks` / `tekworks-app` |
 | Deep-link scheme | `tekworks://` (a wake-up only; nothing is read from the URL but the fact it arrived) |
@@ -99,6 +99,7 @@ Every command is invoked by this name with these camelCase argument names. Error
 | `nativeDecorations` | boolean | false | OS window frame instead of the app's title bar; applies immediately |
 | `alwaysOnTop` | boolean | false | applies immediately |
 | `sidebarCollapsed` | boolean | false | |
+| `sidebarClosedGroups` | string[] (at most 100, each at most 80 characters) | `[]` | tool groups folded in the sidebar: `"group"` or `"group/sub-group"`; longer lists and entries are dropped |
 | `autoCheckUpdates` | boolean | true | check on launch and every 6h |
 | `autoInstallUpdates` | boolean | false | download, install **and restart** without asking (see Updates) |
 | `updateChannel` | `"stable"\|"beta"` | `"stable"` | |
@@ -172,6 +173,71 @@ Client rules (on top of [sync-contract.md](sync-contract.md)):
 
 Events (Rust to webview): `notifications-changed` and `data-changed` (no payload), `update-progress` (`{ version, percent: 0..100\|null }`), `update-auto` (`{ version, stage: "installing"\|"failed"\|"idle", message: string\|null }`), `auth-changed` (payload `AuthStatus`), `deep-link` (no payload; the UI polls login if one is pending), `settings-changed` (payload `Settings`), `navigate` (payload: a route path string, from the tray menu, one of `/`, `/account/settings`; a clicked notification sends `/notifications`), `check-updates` (no payload; the tray's "Check for updates": the UI opens Settings, Updates and calls `update_check`, whatever `autoCheckUpdates` says).
 
+### Discover, installed tools and the tool frame
+
+The rules behind these are in [tools-contract.md](tools-contract.md); writing a tool is in [tools.md](tools.md). The webview names ids and slugs only. Browsing works signed out.
+
+`Permission` = `"net.dns"|"net.tcp"|"net.http"|"net.private"|"notifications"|"monitors"|"files.save"`. `PermissionInfo` = `{ id: Permission, title, description }` (Rust supplies the words; show them as they are).
+
+`CatalogueVersion` = `{ version, minAppVersion, permissions: PermissionInfo[], size: integer, releasedAt, notes }`
+
+`CatalogueTool` = `{ id, name, summary, author, access: "free"|"premium", entitled: boolean, addonFor: string|null, addonForName: string|null (set when the target is installed), iconUrl: string|null (https), hasRepo: boolean, latest: CatalogueVersion, installedVersion: string|null, updateAvailable: boolean, compatible: boolean (this app meets latest.minAppVersion), canDownload: boolean }`
+
+`CatalogueToolDetail` = `CatalogueTool` + `{ description (markdown), versions: CatalogueVersion[] (newest first) }`
+
+`ArticleSummary` = `{ slug, title, summary, author, publishedAt, imageUrl: string|null (https), tags: string[] }`; `Article` = `ArticleSummary` + `{ body (markdown), canOpen: boolean }`
+
+Markdown is rendered without raw HTML. Links inside it are not opened: nothing takes a URL.
+
+| Command | Args | Returns |
+| --- | --- | --- |
+| `discover_tools` | `{ cursor: string\|null, query: string\|null }` | `{ items: CatalogueTool[], nextCursor: string\|null }` |
+| `discover_tool` | `{ toolId }` | `CatalogueToolDetail` |
+| `discover_open_repo` | `{ toolId }` | `null` (the https repository address, in the system browser) |
+| `discover_articles` | `{ cursor: string\|null }` | `{ items: ArticleSummary[], nextCursor: string\|null }` |
+| `discover_article` | `{ slug }` | `Article` |
+| `discover_open_article` | `{ slug }` | `null` ("Open on website") |
+
+`InstalledTool` = `{ id, name, version, summary, author, icon: string|null (data: URL), access: "free"|"premium", enabled: boolean (usable now), disabledReason: null|"member"|"targetMissing"|"targetVersion"|"access"|"appTooOld"|"broken", permissions: PermissionInfo[], addonFor: string|null, addons: string[] (installed add-on ids targeting it), updateVersion: string|null, dev: boolean (developer mode), monitors: integer (enabled ones), category: string|null (`"group"` or `"group/sub-group"`, from the installed tool.json) }`. An add-on is listed too; it has no page to open.
+
+`InstallPlan` is read from the downloaded, signature-checked package, so it is what will be installed:
+```
+{ planId, toolId, name, version, summary, author, fromVersion: string|null, dev: boolean, size: integer (unpacked bytes),
+  permissions: PermissionInfo[] (the whole list), newPermissions: Permission[] (not approved before),
+  needsApproval: boolean (first install, or something new),
+  addon: null | { targetId, targetName, combinedPermissions: PermissionInfo[] },
+  addonsAffected: [{ id, name }] (installed add-ons that will also get these permissions),
+  dataTypes: [{ id, name, description }], webSupport: boolean, category: string|null }
+```
+For an add-on, say that while enabled it runs inside the target, shares its data, and both then have `combinedPermissions`.
+
+| Command | Args | Returns |
+| --- | --- | --- |
+| `tools_installed` | | `InstalledTool[]` (no network) |
+| `tools_check_updates` | | `InstalledTool[]` after asking the catalogue (`updateVersion`, access) |
+| `tool_install_prepare` | `{ toolId, version: string\|null }` (null: latest) | `InstallPlan`; downloads and verifies, installs nothing. Also the way to update. |
+| `tool_install_confirm` | `{ planId, permissions: Permission[] }` | `InstalledTool[]`. `permissions` is exactly the ids of the plan the member was shown; anything else is refused. Only from the dialog's own button; when `needsApproval` is false the UI may call it without a dialog. |
+| `tool_install_cancel` | `{ planId }` | `null` |
+| `tool_set_enabled` | `{ toolId, enabled: boolean }` | `InstalledTool[]` |
+| `tool_uninstall` | `{ toolId, deleteLocalData: boolean, deleteWebData: boolean }` | `InstalledTool[]`. Ask both questions, separately, neither preselected. With `deleteWebData`, a server failure rejects and nothing is removed. |
+| `tool_open` | `{ toolId }` | `ToolSession` = `{ sessionId, toolId, url }` |
+| `tool_close` | `{ sessionId }` | `null` (when the frame is removed) |
+| `tool_call` | `{ sessionId, method: string, params: object\|null }` | the method's result (any JSON); rejects `{ code, message }` |
+| `dev_tool_load` | | `InstallPlan \| null` (null: picker cancelled). **Debug builds only**: Rust shows a folder picker for an unpacked tool. |
+| `dev_tool_reload` | `{ toolId }` | `InstalledTool[]`. **Debug builds only**: reread a developer-mode folder; rejects with `permission_denied` if it now asks for more. |
+
+An add-on is only installable while its target is (`incompatible` otherwise). Plans expire after 10 minutes (`not_found`). Added error codes: `bad_signature`, `bad_package`, `incompatible`, `permission_denied`, `blocked_address`, `limit`, `tool_disabled`.
+
+Events: `tools-changed` (no payload), `tool-event` (`{ toolId, event: "monitor-result", data }`; forward to that tool's open frames), `tool-sync-request` (`{ toolId }`: the tool asked for web sync; if its page is showing, open the usual consent prompt through `sync_consent_prompt`).
+
+#### What the UI does with a tool frame
+
+- `<iframe sandbox="allow-scripts" src={ToolSession.url}>`: exactly that sandbox value, no `allow` attribute, never `srcdoc`.
+- Keep a map from `frame.contentWindow` to `sessionId`. On `message`, ignore anything whose `event.source` is not a known frame, or whose `data.tw !== 1` or lacks a string `id` (or number) and `method`. Never take a session or tool id from the message.
+- Forward `tool_call { sessionId, method, params }` and reply to that window with `postMessage({ tw: 1, id, ok: true, result }, "*")` or `{ tw: 1, id, ok: false, error: { code, message } }`.
+- Send nothing else into a frame than replies and `{ tw: 1, event, data }`: `theme` (`{ theme: "dark"|"light", scale: number }`, on each frame load and on change), `visibility` (`{ visible: boolean }`), `monitor-result` (from `tool-event`). Nothing about the account, and nothing from `__TAURI_INTERNALS__`.
+- On `tools-changed`, `tool_open` may now answer differently: close and reopen the frame if the tool's version or add-ons changed, and remove it if the tool is gone or disabled (`tool_call` then rejects with `not_found` or `tool_disabled`).
+
 ## Updates
 
 Tauri updater, signature-checked against the public key compiled in from `src-tauri/updater.pub` (or build-time `TEKWORKS_UPDATER_PUBKEY`). Endpoint: build-time `TEKWORKS_UPDATER_ENDPOINT`, default `<base>/api/app/v1/updates/<channel file>` where the file is `latest.json` (stable) or `latest-beta.json` (beta). The endpoint and key are not settings. With no key, `canInstall` is false and `reason` says so. A 404 from the endpoint means "no release published", reported as not available, not an error.
@@ -188,9 +254,9 @@ Automatic installs are off by default; checking (`autoCheckUpdates`) is on.
 
 ## UI layout
 
-Left sidebar. Top: **Tools** (the TekWorks services and tools, none built yet, so a registry with an empty state; adding a tool is one entry in `src/tools/registry.ts`) plus Home. Bottom, pinned: a section headed **Account** holding Services, Licenses, Profile, Settings, and the sign-in/out control. Under Home, **Notifications** with the unread count. Settings has sections for notifications (mutes) and for data and sync. Routes: `/`, `/notifications`, `/tools/:id`, `/account/services`, `/account/licenses`, `/account/profile`, `/account/settings`.
+Left sidebar, top to bottom: **Discover**, **Home**, **Notifications** (with the unread count), then a section headed **Tools** listing the installed tools (add-ons are not listed: they have no screen; a tool that cannot run now is dimmed). Bottom, pinned: a section headed **Account** holding Services, Licenses, Profile, Settings, and the sign-in/out control. The Tools list comes from `tools_installed`; there is no compiled-in registry. Settings has sections for notifications (mutes) and for data and sync. Routes: `/`, `/discover`, `/discover/tools/:id`, `/discover/articles/:slug`, `/notifications`, `/tools/:id`, `/account/services`, `/account/licenses`, `/account/profile`, `/account/settings`.
 
-Services, Licenses and Profile need a session and show a sign-in prompt without one. Home and Settings work signed out.
+Services, Licenses and Profile need a session and show a sign-in prompt without one. Discover, Home, installed tools and Settings work signed out.
 
 `signedIn` with `user: null` means a stored session whose profile is not cached. The UI then calls `account_me` until it succeeds (at once, every 10s, and on request), showing an offline state with Retry and Sign out meanwhile, never an endless spinner. Success emits `auth-changed`.
 

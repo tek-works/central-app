@@ -57,6 +57,8 @@ for (const file of found) {
         const arch = file.includes('universal') ? 'universal' : process.arch
         name = `${mac[1]}_${version}_${arch}.app.tar.gz${mac[2] ?? ''}`
     }
+    // The product name has a space; the served name may not.
+    name = name.replaceAll(' ', '-')
     // Central serves letters, digits, _ + - and single dots only.
     if (!/^[A-Za-z0-9_+-]+(\.[A-Za-z0-9_+-]+)*$/.test(name)) {
         console.error(`Central will not serve this name: ${name}`)
