@@ -1,0 +1,21 @@
+# The sample tool's logic. `../build.sh` compiles it into `../ui/`.
+[package]
+name = "sample-wasm"
+version = "1.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# On its own, not part of the app's workspace.
+[workspace]
+
+[lib]
+# `rlib` too, so `cargo test` runs on the host.
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -4,6 +4,11 @@
  * flat directory, under the names Central will serve.
  *
  *   node scripts/collect-bundles.mjs --target src-tauri/target --out <dir>
+ *       [--names <platform>]
+ *
+ * With `--names`, also write `signed-names-<platform>.json`: for each file that
+ * is to be signed, the name it was built under, which is the name its signature
+ * records (scripts/sign-bundles.mjs).
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -13,6 +18,7 @@ const { values } = parseArgs({
     options: {
         target: { type: 'string', default: 'src-tauri/target' },
         out: { type: 'string' },
+        names: { type: 'string' },
     },
 })
 
@@ -49,9 +55,12 @@ const found = [...walk(values.target)].filter((file) => {
 })
 
 fs.mkdirSync(values.out, { recursive: true })
+/** Served name to built name, of what the updater or the Console may check. */
+const signable = {}
 
 for (const file of found) {
-    let name = path.basename(file)
+    const built = path.basename(file)
+    let name = built
     const mac = /^(.*?)\.app\.tar\.gz(\.sig)?$/.exec(name)
     if (mac) {
         const arch = file.includes('universal') ? 'universal' : process.arch
@@ -65,7 +74,15 @@ for (const file of found) {
         process.exit(1)
     }
     fs.copyFileSync(file, path.join(values.out, name))
+    if (!/\.(sig|dmg)$/.test(name)) signable[name] = built
     console.log(name)
+}
+
+if (values.names) {
+    fs.writeFileSync(
+        path.join(values.out, `signed-names-${values.names}.json`),
+        `${JSON.stringify(signable, null, 2)}\n`
+    )
 }
 
 if (found.length === 0) {

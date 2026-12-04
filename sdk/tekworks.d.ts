@@ -7,6 +7,7 @@
 export type Permission =
     | "net.dns"
     | "net.tcp"
+    | "net.scan"
     | "net.http"
     | "net.private"
     | "notifications"
@@ -74,6 +75,38 @@ export interface MonitorState extends Monitor {
     down: boolean | null;
 }
 
+/** What a connection attempt found. */
+export type TcpReason = "open" | "refused" | "timeout" | "unreachable" | "error";
+
+export interface ScanHit {
+    port: number;
+    reason: TcpReason;
+    /** For `open` and `refused`. */
+    latencyMs: number | null;
+}
+
+export interface ScanProgress {
+    /** Ports tried so far, of `total`. */
+    done: number;
+    total: number;
+    /** What is new since the last time. */
+    results: ScanHit[];
+}
+
+export interface ScanResult {
+    scanId: string;
+    /** The address every port was tried on; `null` if the name did not resolve. */
+    address: string | null;
+    total: number;
+    done: number;
+    cancelled: boolean;
+    /** Why nothing was tried. */
+    error: string | null;
+    durationMs: number;
+    /** Every port tried, ascending. */
+    results: ScanHit[];
+}
+
 export interface Events {
     theme: { theme: "dark" | "light"; scale: number };
     visibility: { visible: boolean };
@@ -87,6 +120,13 @@ export interface Events {
         error: string | null;
         down: boolean | null;
         time: string;
+    };
+    /** Raw form; use `onProgress` of `tcpScan`. */
+    "scan-progress": {
+        scanId: string;
+        done: number;
+        total: number;
+        results: [port: number, reason: TcpReason, latencyMs: number | null][];
     };
 }
 
@@ -119,7 +159,30 @@ export interface TekWorks {
             host: string;
             port: number;
             timeoutMs?: number;
-        }): Promise<{ open: boolean; latencyMs: number | null; error: string | null }>;
+        }): Promise<{
+            open: boolean;
+            reason: TcpReason;
+            /** For `open` and `refused`. */
+            latencyMs: number | null;
+            /** The address connected to; `null` if none was tried. */
+            address: string | null;
+            /** A description, for people. */
+            error: string | null;
+        }>;
+        /**
+         * Many ports of one host, fast: up to 200 connections a second, one scan
+         * at a time. Needs `net.tcp` and `net.scan`. Abort `signal` to stop; it
+         * then resolves with `cancelled` and what was tried.
+         */
+        tcpScan(request: {
+            host: string;
+            /** 1 to 65535 of them, tried in this order, each once. */
+            ports: number[];
+            /** Per connection, 100 to 30000; 1000 if not given. */
+            timeoutMs?: number;
+            onProgress?: (progress: ScanProgress) => void;
+            signal?: AbortSignal;
+        }): Promise<ScanResult>;
         http(request: {
             url: string;
             method?: "GET" | "HEAD";
@@ -135,6 +198,14 @@ export interface TekWorks {
             tls: { certificateSha256: string | null } | null;
             error: string | null;
         }>;
+    };
+    /** The tool's own `.wasm` files; paths are relative to the page. */
+    wasm: {
+        bytes(path: string): Promise<Uint8Array<ArrayBuffer>>;
+        instantiate(
+            path: string,
+            imports?: WebAssembly.Imports,
+        ): Promise<WebAssembly.WebAssemblyInstantiatedSource>;
     };
     alerts: {
         raise(alert: { severity: "info" | "warning" | "critical"; title: string; message?: string }): Promise<null>;

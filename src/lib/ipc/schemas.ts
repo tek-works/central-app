@@ -350,7 +350,9 @@ export const toolSessionSchema = z.object({
 
 export const toolEventSchema = z.object({
     toolId: z.string(),
-    event: z.literal('monitor-result'),
+    /** Not null: only the frame of this session is told. */
+    sessionId: z.string().nullable(),
+    event: z.enum(['monitor-result', 'scan-progress']),
     data: z.unknown(),
 })
 

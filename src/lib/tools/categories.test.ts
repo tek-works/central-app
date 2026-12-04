@@ -31,6 +31,14 @@ describe('tool categories', () => {
         expect(groups[3]!.tools.map((t) => t.name)).toEqual(['Zed'])
     })
 
+    it('treats a name every object has as any other', () => {
+        expect(categoryPath('constructor/toString')).toBe('Constructor › ToString')
+        const [group] = groupTools([tool('Odd', 'constructor')])
+        expect(group!.name).toBe('Constructor')
+        // A component, not `Object`.
+        expect(group!.icon).toBe(groupTools([tool('Odd', 'made-up')])[0]!.icon)
+    })
+
     it('words a path', () => {
         expect(categoryPath('network/dns')).toBe('Network › DNS')
         expect(categoryPath(null)).toBe('Other')

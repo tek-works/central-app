@@ -1,5 +1,5 @@
 /** What the screens say about a tool, and when a frame has to be replaced. */
-import type { CatalogueTool, InstalledTool } from '../ipc/schemas'
+import type { CatalogueTool, InstalledTool, ToolEvent, ToolSession } from '../ipc/schemas'
 
 export function disabledText(tool: InstalledTool): string | null {
     if (tool.enabled) return null
@@ -43,6 +43,14 @@ export function frameKey(tool: InstalledTool, all: readonly InstalledTool[]): st
         .map((other) => `${other.id}@${other.version}`)
         .sort()
     return [tool.id, tool.version, ...addons].join('|')
+}
+
+/** Whether an event from Rust is one this frame is to be given. */
+export function forFrame(event: ToolEvent, session: ToolSession): boolean {
+    return (
+        event.toolId === session.toolId &&
+        (event.sessionId === null || event.sessionId === session.sessionId)
+    )
 }
 
 export function formatBytes(bytes: number): string {

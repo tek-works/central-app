@@ -8,6 +8,9 @@ pub enum Permission {
     NetDns,
     #[serde(rename = "net.tcp")]
     NetTcp,
+    /// Many ports of one host, quickly. Only together with `net.tcp`.
+    #[serde(rename = "net.scan")]
+    NetScan,
     #[serde(rename = "net.http")]
     NetHttp,
     #[serde(rename = "net.private")]
@@ -35,6 +38,11 @@ impl Permission {
             Self::NetTcp => (
                 "Connect to servers",
                 "Open TCP connections to addresses on the internet.",
+            ),
+            Self::NetScan => (
+                "Scan ports",
+                "Try many ports of a server quickly: up to 200 connections a second, and up to \
+                 65,535 ports in one scan.",
             ),
             Self::NetHttp => (
                 "Make web requests",

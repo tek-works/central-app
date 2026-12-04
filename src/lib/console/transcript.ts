@@ -6,6 +6,17 @@ export type Entry = { id: number; kind: Kind; text: string }
 
 export const MAX_TEXT = 200_000
 export const MAX_HISTORY = 100
+/** Of a command line, in bytes of UTF-8, as Rust counts them. */
+export const MAX_LINE_BYTES = 4096
+
+/** The longest start of `line` that is within the limit, whole characters only. */
+export function fitLine(line: string): string {
+    // Every UTF-16 unit is at most 3 bytes.
+    if (line.length * 3 <= MAX_LINE_BYTES) return line
+    const into = new Uint8Array(MAX_LINE_BYTES)
+    const { read } = new TextEncoder().encodeInto(line, into)
+    return line.slice(0, read)
+}
 
 /**
  * Add text to the end. Output of the same stream joins the entry before it;

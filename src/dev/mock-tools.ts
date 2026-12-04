@@ -19,6 +19,7 @@ import type {
 const WORDS: Record<string, [string, string]> = {
     'net.dns': ['Look up names', 'Resolve host names with this computer’s DNS.'],
     'net.tcp': ['Connect to servers', 'Open TCP connections to public addresses.'],
+    'net.scan': ['Scan ports', 'Try many ports of a server quickly.'],
     'net.http': ['Make web requests', 'Send HTTP requests to public addresses.'],
     'net.private': [
         'Reach your local network',

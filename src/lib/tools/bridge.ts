@@ -21,6 +21,8 @@ export const TOOL_METHODS: ReadonlySet<string> = new Set([
     'storage.kv.delete',
     'net.resolve',
     'net.tcpConnect',
+    'net.tcpScan',
+    'net.tcpScanCancel',
     'net.http',
     'alerts.raise',
     'monitors.set',
@@ -40,7 +42,7 @@ export const LIMITS = {
     idLength: 128,
 } as const
 
-export type AppEvent = 'theme' | 'monitor-result' | 'visibility'
+export type AppEvent = 'theme' | 'monitor-result' | 'scan-progress' | 'visibility'
 
 type Id = string | number
 

@@ -2,6 +2,11 @@
 # updater manifests, and a GitHub release holding all of them. Getting the files
 # onto the server is a manual copy. See docs/releasing.md.
 #
+# The build jobs have no secret. Only the one step of the `sign` job that signs
+# sees the key, in a job that runs no build and no package's install script.
+#
+# Actions are pinned to commits; the comment is the tag the commit had.
+#
 # Secrets: TAURI_SIGNING_PRIVATE_KEY (required), TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
 # Variables: TEKWORKS_API_BASE (optional).
 name: release
@@ -29,9 +34,11 @@ jobs:
                     - { os: macos-latest, name: macos, args: '--target universal-apple-darwin --bundles app,dmg' }
         runs-on: ${{ matrix.os }}
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+              with:
+                  persist-credentials: false
 
-            - uses: actions/setup-node@v4
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
               with:
                   node-version: 22
 
@@ -39,13 +46,13 @@ jobs:
               shell: bash
               run: node scripts/check-version.mjs --tag "$GITHUB_REF_NAME"
 
-            - uses: dtolnay/rust-toolchain@master
+            - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
               with:
                   toolchain: ${{ env.RUST_TOOLCHAIN }}
                   components: rustfmt, clippy
                   targets: ${{ matrix.name == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
-            - uses: Swatinem/rust-cache@v2
+            - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
               with:
                   workspaces: src-tauri
 
@@ -72,45 +79,77 @@ jobs:
                   cargo clippy -p tekworks-core --no-default-features -- -D warnings
                   cargo test --workspace
 
-            - name: Build and sign
+            # Updater artifacts without their signatures: `--no-sign` skips them.
+            - name: Build
               shell: bash
-              env:
-                  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-                  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
               run: |
-                  if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-                      echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is not set (docs/releasing.md)."
-                      exit 1
-                  fi
-                  npx --no-install tauri build ${{ matrix.args }} \
+                  npx --no-install tauri build ${{ matrix.args }} --no-sign \
                       --config "$(node scripts/tauri-release-config.mjs)"
 
             - name: Collect
               shell: bash
-              run: node scripts/collect-bundles.mjs --target src-tauri/target --out out
+              run: node scripts/collect-bundles.mjs --target src-tauri/target --out out --names ${{ matrix.name }}
 
-            - uses: actions/upload-artifact@v4
+            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
               with:
-                  name: ${{ matrix.name }}
+                  name: unsigned-${{ matrix.name }}
+                  path: out/*
+                  if-no-files-found: error
+
+    sign:
+        needs: build
+        runs-on: ubuntu-22.04
+        steps:
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+              with:
+                  persist-credentials: false
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+              with:
+                  node-version: 22
+
+            - name: Tag matches the version
+              run: node scripts/check-version.mjs --tag "$GITHUB_REF_NAME"
+
+            # For the Tauri CLI's signer: the locked versions, no install scripts.
+            - run: npm ci --ignore-scripts
+
+            - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+              with:
+                  path: out
+                  pattern: unsigned-*
+                  merge-multiple: true
+
+            - name: Sign
+              env:
+                  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+                  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+              run: node scripts/sign-bundles.mjs --dir out --version "$GITHUB_REF_NAME"
+
+            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+              with:
+                  name: signed
                   path: out/*
                   if-no-files-found: error
 
     publish:
-        needs: build
+        needs: sign
         runs-on: ubuntu-22.04
         permissions:
             contents: write
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+              with:
+                  persist-credentials: false
 
-            - uses: actions/setup-node@v4
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
               with:
                   node-version: 22
 
-            - uses: actions/download-artifact@v4
+            - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
               with:
+                  name: signed
                   path: out
-                  merge-multiple: true
 
             - name: Manifests
               run: node scripts/updater-manifest.mjs --dir out --version "$GITHUB_REF_NAME"

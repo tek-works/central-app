@@ -10,6 +10,7 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router'
 
 import { App } from './app'
+import { ErrorBoundary } from './components/error-boundary'
 import { inTauri } from './lib/ipc'
 import { queryClient } from './lib/query'
 
@@ -27,7 +28,9 @@ async function boot() {
         <StrictMode>
             <QueryClientProvider client={queryClient}>
                 <HashRouter>
-                    <App />
+                    <ErrorBoundary>
+                        <App />
+                    </ErrorBoundary>
                 </HashRouter>
             </QueryClientProvider>
         </StrictMode>

@@ -19,6 +19,7 @@ import { useNotifications } from '~/lib/data/queries'
 import { useSettings } from '~/lib/settings/context'
 import { useInstalledTools } from '~/lib/tools/queries'
 import { CentralLogo, Mark } from './brand'
+import { ErrorBoundary } from './error-boundary'
 import { Heading, IDLE, Item, ITEM } from './sidebar-item'
 import { SidebarTools } from './sidebar-tools'
 
@@ -80,7 +81,9 @@ export function Sidebar() {
                     badge={unread}
                 />
                 <Heading collapsed={collapsed}>Tools</Heading>
-                <SidebarTools tools={tools ?? []} collapsed={collapsed} />
+                <ErrorBoundary fallback={null} resetKey={String(tools?.length)}>
+                    <SidebarTools tools={tools ?? []} collapsed={collapsed} />
+                </ErrorBoundary>
             </div>
 
             <div

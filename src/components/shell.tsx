@@ -1,5 +1,5 @@
 import { Suspense, useContext, useEffect } from 'react'
-import { Outlet, useNavigate } from 'react-router'
+import { Outlet, useLocation, useNavigate } from 'react-router'
 
 import { useAppInfo } from '~/lib/app-info'
 import { useAuth } from '~/lib/auth/context'
@@ -8,6 +8,7 @@ import { events } from '~/lib/ipc/commands'
 import { useToolEvents } from '~/lib/tools/queries'
 import { useSettings } from '~/lib/settings/context'
 import { UpdateContext } from '~/lib/update/context'
+import { ErrorBoundary } from './error-boundary'
 import { Sidebar } from './sidebar'
 import { SignInDialog } from './sign-in-dialog'
 import { ResizeEdges, Titlebar } from './titlebar'
@@ -16,6 +17,7 @@ import { UpdateBanner } from './update-banner'
 
 export function Shell() {
     const navigate = useNavigate()
+    const { pathname } = useLocation()
     const { settings, error } = useSettings()
     const { starting, pending, failure } = useAuth()
     const platform = useAppInfo().data?.platform
@@ -51,9 +53,11 @@ export function Shell() {
                             </div>
                         )}
                         <main className="min-h-0 flex-1">
-                            <Suspense fallback={<Loading />}>
-                                <Outlet />
-                            </Suspense>
+                            <ErrorBoundary resetKey={pathname}>
+                                <Suspense fallback={<Loading />}>
+                                    <Outlet />
+                                </Suspense>
+                            </ErrorBoundary>
                         </main>
                     </div>
                 </div>

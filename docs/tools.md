@@ -1,6 +1,6 @@
 # Writing a tool
 
-The rules are in [tools-contract.md](tools-contract.md). This is how to build, pack and sign one. `examples/sample-tool` and `examples/sample-addon` are small working examples; `sdk/tekworks.d.ts` types the API.
+The rules are in [tools-contract.md](tools-contract.md). This is how to build, pack and sign one. `examples/sample-tool`, `examples/sample-addon` and `examples/sample-wasm` (logic in Rust, compiled to WebAssembly) are small working examples; `sdk/tekworks.d.ts` types the API.
 
 ## Layout
 
@@ -51,7 +51,7 @@ TekWorks frames `entry` and adds the SDK (`window.tw`) before your first script.
 
 The page's policy allows only its own files:
 
-- no inline `<script>`, no `eval`, no inline event handlers (`onclick="..."`); inline styles are fine;
+- no inline `<script>`, no `eval` (WebAssembly compiles, see below), no inline event handlers (`onclick="..."`); inline styles are fine;
 - no network of any kind: use `tw.net`;
 - no cookies, `localStorage`, IndexedDB or service workers: use `tw.storage`;
 - no form submission, popups, `alert`/`confirm`, downloads or navigation: use buttons and `tw.files.save`;
@@ -69,20 +69,63 @@ Every call returns a promise; a failure rejects with `{ code, message }`. Permis
 | `tw.storage.put/query/delete`, `tw.storage.kv.get/set/delete` | |
 | `tw.net.resolve` | `net.dns` |
 | `tw.net.tcpConnect` | `net.tcp` |
+| `tw.net.tcpScan` | `net.tcp` and `net.scan` |
 | `tw.net.http` (GET and HEAD) | `net.http` |
 | `tw.alerts.raise` | `notifications` |
 | `tw.monitors.set/list/remove` | `monitors`, plus the net permission of the kind |
 | `tw.files.save` | `files.save` |
 | `tw.sync.status/request` | |
+| `tw.wasm.bytes/instantiate` | |
 
 Limits:
 
-- Net operations: 8 at once, bursts of 60 then 10 a second; timeout 100 ms to 30 s; response body 256 KiB (`truncated`). Redirects are returned, not followed. `Host`, `User-Agent` and connection headers cannot be set.
+- Net operations (all but `tcpScan`): 8 at once, bursts of 60 then 10 a second; timeout 100 ms to 30 s; response body 256 KiB (`truncated`). Redirects are returned, not followed. `Host`, `User-Agent` and connection headers cannot be set.
 - A name is resolved once and the connection goes to that answer. Without `net.private`, a name with any local address is refused (`blocked_address`). Multicast and broadcast are never reachable.
 - Storage: a record is an object of at most 4 KiB, series at most 120 characters; 200 000 records per tool (oldest go first); 500 keys of at most 16 KiB.
 - Alerts: bursts of 10, then one every 6 seconds. Monitors: 50, every 30 s at most. Saved files: 10 MiB.
 
 Monitors run while TekWorks runs, whether or not the tool is open. They never turn on background running.
+
+### `tcpConnect` and `tcpScan`
+
+`tcpConnect({ host, port, timeoutMs })` answers `{ open, reason, latencyMs, address, error }`. `reason` is `open`, `refused`, `timeout`, `unreachable` or `error`; use it, not the text of `error`. `latencyMs` is given for `open` and `refused`.
+
+For more than a handful of ports use `tcpScan`, which runs in the app:
+
+```js
+const stop = new AbortController();
+const scan = await tw.net.tcpScan({
+    host: "192.0.2.10",
+    ports: [22, 80, 443], // tried in this order
+    timeoutMs: 1000, // 100 to 30000
+    signal: stop.signal,
+    onProgress: ({ done, total, results }) => {}, // results since the last call
+});
+// { address, total, done, cancelled, error, durationMs, results: [{ port, reason, latencyMs }] }
+```
+
+- The name is resolved once (IPv4 preferred) and the whole scan goes to that one address, under the rules above.
+- Up to 65,535 ports in one call, repeats ignored. One scan per tool at a time; a second fails with `limit`.
+- 200 connections a second after a first burst of 100, at most 128 waiting at once in the whole app. So 1,000 ports take about 5 seconds and all 65,535 about 5.5 minutes; many ports that never answer make it slower.
+- Aborting `signal` stops the connects; the call still resolves, with `cancelled: true` and what was found. Closing the tool stops them too.
+- The final `results` are in ascending port order and hold every port tried.
+
+The manifest needs `"minAppVersion": "0.2.0"` or later for `tcpScan`, `net.scan` and WebAssembly.
+
+## WebAssembly
+
+Put the `.wasm` under `ui/` and load it with the SDK; the page cannot `fetch` it:
+
+```js
+const { instance } = await tw.wasm.instantiate("logic.wasm", imports);
+const bytes = await tw.wasm.bytes("logic.wasm"); // a fresh Uint8Array
+```
+
+Paths are relative to the page and must be the tool's own `.wasm` files. `WebAssembly.instantiateStreaming` does not work, and loaders that `fetch` their module (the default of many binding generators) must be given the bytes instead; with `wasm-bindgen --target web`, `await init({ module_or_path: await tw.wasm.bytes("pkg/x_bg.wasm") })`. There are no workers or shared memory: a long call blocks the window, so split long work into pieces.
+
+The policy's `'wasm-unsafe-eval'` allows compiling any bytes the page holds, not only packaged ones. WebAssembly can do nothing the page's script cannot: it reaches the app and the network only through the functions the page hands it.
+
+`examples/sample-wasm` is a Rust crate with no dependencies: `rustup target add wasm32-unknown-unknown`, then `examples/sample-wasm/build.sh` writes `ui/checksum.wasm`. Run it before loading or packing the folder; the crate itself is not packaged.
 
 ## Add-ons
 
@@ -132,7 +175,7 @@ cd src-tauri && TEKWORKS_PACKED="$PWD/../tool-packages" cargo test -p tekworks-c
 A tool page is an `<iframe sandbox="allow-scripts">` on the `twtool:` protocol. What keeps it there (`src-tauri/src/frames.rs`):
 
 1. An opaque origin, from the attribute and again from the response's CSP.
-2. A CSP whose only sources are the session's own folder, with `connect-src 'none'`. The folder's name is random per opening.
+2. A CSP whose only sources are the session's own folder, with `connect-src 'none'`; `'wasm-unsafe-eval'` is its one addition, for WebAssembly. The folder's name is random per opening.
 3. The app's CSP `frame-src`, so the frame cannot navigate anywhere else.
 4. Tauri's invoke key, which only the top frame is given.
 5. Linux: Tauri's `ipc` message handler, which WebKitGTK offers to every frame, is removed.

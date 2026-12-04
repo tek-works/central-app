@@ -203,9 +203,30 @@ impl Tools {
         if rows.len() >= MAX_MONITORS && !rows.iter().any(|r| r.id == monitor.id) {
             return Err(AppError::new("limit", "A tool has at most 50 monitors."));
         }
+        let before = rows.iter().filter(|r| enabled(r)).count();
         self.hub
             .monitor_put(tool, &monitor.id, &serde_json::to_string(&monitor)?)?;
-        self.emit(ToolEvent::Changed);
+        self.monitors_changed(tool, before)
+    }
+
+    pub(super) fn remove_monitor(&self, tool: &str, id: &str) -> AppResult<()> {
+        let before = self.enabled_monitors(tool)?;
+        self.hub.monitor_delete(tool, Some(id))?;
+        self.monitors_changed(tool, before)
+    }
+
+    pub(super) fn enabled_monitors(&self, tool: &str) -> AppResult<usize> {
+        let rows = self.hub.monitor_rows(Some(tool))?;
+
+        Ok(rows.iter().filter(|r| enabled(r)).count())
+    }
+
+    /// The count is all the app's screens show of monitors, so nothing is said
+    /// when it stays: a tool may rewrite its monitors as often as it likes.
+    fn monitors_changed(&self, tool: &str, before: usize) -> AppResult<()> {
+        if self.enabled_monitors(tool)? != before {
+            self.emit(ToolEvent::MonitorsChanged);
+        }
 
         Ok(())
     }
@@ -357,7 +378,10 @@ impl Tools {
         if let Err(e) = store.put(MONITOR_TYPE, &monitor.id, Some(now), data.clone()) {
             tracing::debug!("monitor result not stored: {e}");
         }
-        store.trim()?;
+        // Sorting the namespace after every result would be most of the work.
+        if self.limits.due_trim(&row.tool_id) {
+            store.trim()?;
+        }
         if let Some((severity, title, message)) = alert {
             store.alert(severity, &title, &message)?;
         }

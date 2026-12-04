@@ -956,11 +956,12 @@ async fn the_frame_protocol_serves_only_its_own_tool() {
         "form-action 'none'",
         "webrtc 'block'",
         "sandbox allow-scripts",
-        &format!("script-src twtool://localhost/{s}/;"),
+        &format!("script-src twtool://localhost/{s}/ 'wasm-unsafe-eval';"),
     ] {
         assert!(csp.contains(part), "{part} in {csp}");
     }
-    assert!(!csp.contains("unsafe-eval") && !csp.contains("allow-same-origin"));
+    // WebAssembly may be compiled; JavaScript from strings may not.
+    assert!(!csp.contains("'unsafe-eval'") && !csp.contains("allow-same-origin"));
     assert!(
         String::from_utf8(page.body.clone())
             .unwrap()
@@ -992,6 +993,406 @@ async fn the_frame_protocol_serves_only_its_own_tool() {
     );
     r.tools.close_session(s);
     assert_eq!(r.tools.serve(&format!("/{s}/ui/app.js")).status, 404);
+}
+
+#[tokio::test]
+async fn wasm_is_served_as_bytes_and_as_a_module_and_nothing_else_is() {
+    let r = rig().await;
+    let m = manifest("probe", "1.0.0", &[]).to_string();
+    let wasm: &[u8] = b"\0asm\x01\0\0\0";
+    r.publish_bytes(
+        "probe",
+        "1.0.0",
+        zip_of(&[
+            ("tool.json", m.as_bytes()),
+            ("ui/index.html", b"x"),
+            ("ui/logic.wasm", wasm),
+            ("ui/secret.txt", b"s"),
+        ]),
+    );
+    r.install("probe").await;
+    let s = r.tools.open_session("probe").unwrap().session_id;
+    let kind = |f: &FrameResponse| {
+        f.headers
+            .iter()
+            .find(|(n, _)| *n == "Content-Type")
+            .map(|(_, v)| v.clone())
+            .unwrap()
+    };
+
+    let raw = r.tools.serve(&format!("/{s}/ui/logic.wasm"));
+    assert_eq!((raw.status, raw.body.as_slice()), (200, wasm));
+    assert_eq!(kind(&raw), "application/wasm");
+
+    let module = r.tools.serve(&format!("/{s}/~wasm/ui/logic.wasm"));
+    assert_eq!(module.status, 200);
+    assert_eq!(kind(&module), "text/javascript; charset=utf-8");
+    let text = String::from_utf8(module.body).unwrap();
+    assert!(text.contains(&B64.encode(wasm)) && text.contains("export default"));
+
+    for path in [
+        "~wasm/ui/secret.txt",
+        "~wasm/ui/index.html",
+        "~wasm/tool.json",
+        "~wasm/ui/missing.wasm",
+        "~wasm/../probe.wasm",
+        "~wasm/~addon/other/ui/logic.wasm",
+        "~wasm/~wasm/ui/logic.wasm",
+    ] {
+        assert_eq!(r.tools.serve(&format!("/{s}/{path}")).status, 404, "{path}");
+    }
+}
+
+// ------------------------------------------------------------------ Scans
+
+const SCAN: &[&str] = &["net.tcp", "net.scan", "net.private"];
+
+async fn scanner(permissions: &[&str]) -> (Rig, String) {
+    let r = rig().await;
+    r.publish(&manifest("probe", "1.0.0", permissions));
+    r.install("probe").await;
+    let s = r.tools.open_session("probe").unwrap().session_id;
+    (r, s)
+}
+
+/// A port on this computer that refuses.
+async fn closed_port() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    l.local_addr().unwrap().port()
+}
+
+fn scan_of(id: &str, ports: impl Into<Vec<u16>>) -> Value {
+    json!({ "scanId": id, "host": "127.0.0.1", "ports": ports.into() })
+}
+
+fn progress(r: &Rig, session: &str) -> Vec<Value> {
+    r.events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            ToolEvent::ScanProgress {
+                session_id, data, ..
+            } if session_id == session => Some(data.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn until(what: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if what() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("it never happened");
+}
+
+fn spawn_call(r: &Rig, session: &str, params: Value) -> tokio::task::JoinHandle<AppResult<Value>> {
+    let tools = r.tools.clone();
+    let session = session.to_string();
+    tokio::spawn(async move {
+        match tools.call(&session, "net.tcpScan", params).await? {
+            Outcome::Value(v) => Ok(v),
+            Outcome::SaveFile { .. } => unreachable!(),
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_scan_says_what_each_port_did() {
+    let (r, s) = scanner(SCAN).await;
+    let (open, _) = listen(|_| (200, String::new(), Vec::new())).await;
+    let shut = closed_port().await;
+
+    let got = r
+        .call(&s, "net.tcpScan", scan_of("a", [open, shut, open]))
+        .await
+        .unwrap();
+    assert_eq!(got["address"], "127.0.0.1");
+    assert_eq!((&got["total"], &got["done"]), (&json!(2), &json!(2)));
+    assert_eq!(
+        (&got["cancelled"], &got["error"]),
+        (&json!(false), &Value::Null)
+    );
+    let results = got["results"].as_array().unwrap();
+    assert!(results[0][0].as_u64() < results[1][0].as_u64(), "ascending");
+    for (port, reason) in [(open, "open"), (shut, "refused")] {
+        let hit = results.iter().find(|h| h[0] == port).unwrap();
+        assert_eq!(hit[1], reason);
+        assert!(hit[2].is_u64(), "latency of {reason}");
+    }
+    let sent: usize = progress(&r, &s)
+        .iter()
+        .map(|p| p["results"].as_array().unwrap().len())
+        .sum();
+    assert_eq!(sent, 2);
+
+    let one = r
+        .call(
+            &s,
+            "net.tcpConnect",
+            json!({ "host": "127.0.0.1", "port": shut }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (&one["open"], &one["reason"], &one["address"]),
+        (&json!(false), &json!("refused"), &json!("127.0.0.1"))
+    );
+    assert!(one["latencyMs"].is_u64() && one["error"].is_string());
+}
+
+#[tokio::test]
+async fn a_scan_needs_both_permissions_and_keeps_the_address_rules() {
+    for (permissions, host, code) in [
+        (
+            &["net.tcp", "net.private"][..],
+            "127.0.0.1",
+            "permission_denied",
+        ),
+        (
+            &["net.scan", "net.private"],
+            "127.0.0.1",
+            "permission_denied",
+        ),
+        (&["net.tcp", "net.scan"], "127.0.0.1", "blocked_address"),
+        (&["net.tcp", "net.scan"], "localhost", "blocked_address"),
+        (SCAN, "224.0.0.1", "blocked_address"),
+        (SCAN, "255.255.255.255", "blocked_address"),
+    ] {
+        let (r, s) = scanner(permissions).await;
+        let e = r
+            .call(
+                &s,
+                "net.tcpScan",
+                json!({ "scanId": "a", "host": host, "ports": [80] }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, code, "{host} {permissions:?}");
+    }
+
+    let (r, s) = scanner(SCAN).await;
+    for bad in [
+        scan_of("a", []),
+        scan_of("a", [0]),
+        scan_of("", [80]),
+        scan_of("a b", [80]),
+        scan_of("a", vec![80; 65_536]),
+        json!({ "scanId": "a", "host": "127.0.0.1", "ports": [65_536] }),
+    ] {
+        let e = r.call(&s, "net.tcpScan", bad).await.unwrap_err();
+        assert_eq!(e.code, "invalid_request");
+    }
+    // A name that does not resolve is an answer, not a failed call.
+    let got = r
+        .call(
+            &s,
+            "net.tcpScan",
+            json!({ "scanId": "a", "host": "nowhere.invalid", "ports": [80] }),
+        )
+        .await
+        .unwrap();
+    assert_eq!((&got["address"], &got["done"]), (&Value::Null, &json!(0)));
+    assert!(got["error"].is_string());
+}
+
+#[tokio::test]
+async fn one_scan_at_a_time_held_to_the_rate_and_cancellable() {
+    let (r, s) = scanner(SCAN).await;
+    // 100 at once, then 200 a second: 500 ports take 2 s.
+    let started = std::time::Instant::now();
+    let got = r
+        .call(
+            &s,
+            "net.tcpScan",
+            scan_of("a", (1..=500).collect::<Vec<_>>()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(got["done"], 500);
+    assert!(started.elapsed().as_secs_f64() >= 1.9);
+
+    let long = spawn_call(&r, &s, scan_of("b", (1..=5000).collect::<Vec<_>>()));
+    until(|| progress(&r, &s).iter().any(|p| p["scanId"] == "b")).await;
+    let e = r
+        .call(&s, "net.tcpScan", scan_of("c", [80]))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "limit");
+
+    // Neither another id nor another page can stop it.
+    let other = r.tools.open_session("probe").unwrap().session_id;
+    for (session, id) in [(&s, "c"), (&other, "b")] {
+        let no = r
+            .call(session, "net.tcpScanCancel", json!({ "scanId": id }))
+            .await
+            .unwrap();
+        assert_eq!(no["cancelled"], false);
+    }
+    let yes = r
+        .call(&s, "net.tcpScanCancel", json!({ "scanId": "b" }))
+        .await
+        .unwrap();
+    assert_eq!(yes["cancelled"], true);
+    let got = long.await.unwrap().unwrap();
+    assert_eq!(got["cancelled"], true);
+    let done = got["done"].as_u64().unwrap();
+    assert!(done > 0 && done < 5000, "{done}");
+    assert_eq!(got["results"].as_array().unwrap().len() as u64, done);
+
+    // The place is free again.
+    r.call(&s, "net.tcpScan", scan_of("d", [80])).await.unwrap();
+}
+
+#[tokio::test]
+async fn closing_the_page_ends_its_scan() {
+    let (r, s) = scanner(SCAN).await;
+    let long = spawn_call(&r, &s, scan_of("a", (1..=5000).collect::<Vec<_>>()));
+    until(|| !progress(&r, &s).is_empty()).await;
+    r.tools.close_session(&s);
+
+    let started = std::time::Instant::now();
+    let e = long.await.unwrap().unwrap_err();
+    assert_eq!(e.code, "not_found");
+    assert!(started.elapsed().as_secs_f64() < 1.0);
+    // Nothing more is said, and another page may scan.
+    let heard = progress(&r, &s).len();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(progress(&r, &s).len(), heard);
+    let again = r.tools.open_session("probe").unwrap().session_id;
+    r.call(&again, "net.tcpScan", scan_of("b", [80]))
+        .await
+        .unwrap();
+}
+
+/// A name server that never answers.
+struct Silent;
+
+impl Resolver for Silent {
+    fn lookup<'a>(&'a self, _: &'a str) -> Lookup<'a> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn closing_the_page_abandons_every_network_call() {
+    let mut r = rig().await;
+    Arc::get_mut(&mut r.tools).unwrap().resolver = Arc::new(Silent);
+    r.publish(&manifest(
+        "probe",
+        "1.0.0",
+        &["net.dns", "net.tcp", "net.http", "net.scan"],
+    ));
+    r.install("probe").await;
+
+    for (method, params) in [
+        ("net.resolve", json!({ "host": "a.invalid" })),
+        ("net.tcpConnect", json!({ "host": "a.invalid", "port": 1 })),
+        ("net.http", json!({ "url": "http://a.invalid/" })),
+        (
+            "net.tcpScan",
+            json!({ "scanId": "a", "host": "a.invalid", "ports": [1] }),
+        ),
+    ] {
+        let s = r.tools.open_session("probe").unwrap().session_id;
+        let tools = r.tools.clone();
+        let session = s.clone();
+        let waiting = tokio::spawn(async move { tools.call(&session, method, params).await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "{method}");
+        r.tools.close_session(&s);
+        let done = tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .unwrap_or_else(|_| panic!("{method} went on"));
+        assert_eq!(done.unwrap().unwrap_err().code, "not_found", "{method}");
+    }
+}
+
+/// The real rate on this computer:
+/// `cargo test --release -p tekworks-core scan_speed -- --ignored --nocapture`
+/// (`TEKWORKS_SCAN_PORTS` sets how many; all of them by default.)
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement, minutes long"]
+async fn scan_speed() {
+    let last: u16 = std::env::var("TEKWORKS_SCAN_PORTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(u16::MAX);
+    let ports: Vec<u16> = (1..=last).collect();
+
+    // The engine alone, without the rate limit.
+    let job = super::scan::Job {
+        address: "127.0.0.1".parse().unwrap(),
+        ports: ports.clone(),
+        timeout: net::timeout_of(Some(1000)),
+        places: Arc::new(tokio::sync::Semaphore::new(super::scan::AT_ONCE)),
+        pace: Arc::new(Mutex::new(super::scan::Pace::new(1e9, 1e9))),
+    };
+    let (_stop, stopped) = tokio::sync::watch::channel(false);
+    let started = std::time::Instant::now();
+    let (hits, _) = super::scan::run(job, stopped, |_, _| {}).await;
+    let seconds = started.elapsed().as_secs_f64();
+    println!(
+        "unpaced: {} ports in {seconds:.2} s, {:.0} a second",
+        hits.len(),
+        hits.len() as f64 / seconds
+    );
+
+    let (r, s) = scanner(SCAN).await;
+    let started = std::time::Instant::now();
+    let got = r
+        .call(&s, "net.tcpScan", scan_of("a", ports))
+        .await
+        .unwrap();
+    let seconds = started.elapsed().as_secs_f64();
+    let count = |reason: &str| {
+        got["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|h| h[1] == reason)
+            .count()
+    };
+    println!(
+        "net.tcpScan: {last} ports in {seconds:.2} s, {:.0} a second; {} open, {} refused; \
+         {} progress events; reply {} bytes",
+        f64::from(last) / seconds,
+        count("open"),
+        count("refused"),
+        progress(&r, &s).len(),
+        got.to_string().len(),
+    );
+}
+
+#[tokio::test]
+async fn monitors_are_announced_only_when_their_number_changes() {
+    let r = rig().await;
+    r.publish(&manifest(
+        "probe",
+        "1.0.0",
+        &["monitors", "net.tcp", "net.private"],
+    ));
+    r.install("probe").await;
+    let s = r.tools.open_session("probe").unwrap().session_id;
+    r.events.lock().unwrap().clear();
+    let heard = || std::mem::take(&mut *r.events.lock().unwrap());
+
+    r.call(&s, "monitors.set", monitor(9)).await.unwrap();
+    assert_eq!(heard(), [ToolEvent::MonitorsChanged]);
+    r.call(&s, "monitors.set", monitor(10)).await.unwrap();
+    assert_eq!(heard(), []);
+    let id = monitor(9)["id"].clone();
+    r.call(&s, "monitors.remove", json!({ "id": "absent" }))
+        .await
+        .unwrap();
+    assert_eq!(heard(), []);
+    r.call(&s, "monitors.remove", json!({ "id": id }))
+        .await
+        .unwrap();
+    assert_eq!(heard(), [ToolEvent::MonitorsChanged]);
 }
 
 #[tokio::test]
@@ -1374,7 +1775,7 @@ async fn a_monitor_cannot_reach_what_the_tool_cannot() {
 async fn the_examples_install_together() {
     let r = rig().await;
     let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
-    for name in ["sample-tool", "sample-addon"] {
+    for name in ["sample-tool", "sample-addon", "sample-wasm"] {
         let plan = r.tools.prepare_dev(&examples.join(name)).unwrap();
         let ids: Vec<Permission> = plan.permissions.iter().map(|p| p.id).collect();
         r.tools.confirm(&plan.plan_id, &ids).await.unwrap();

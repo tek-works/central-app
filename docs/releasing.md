@@ -29,6 +29,14 @@ The same key signs the releases of `twc`, the command line client
 two apart by the file name in the signature's signed comment. Whoever holds the
 key can run code on every copy of both.
 
+So the names matter. The app accepts an update only if the signed comment names
+an app bundle: `TekWorks Central.app.tar.gz`, or `TekWorks Central_<v>_…` with
+the ending of the platform's bundle and the manifest's version (spaces and
+hyphens count as the same). `tauri build` and `scripts/sign-bundles.mjs` write
+these names; signing a bundle by hand under another name makes it refused, and
+renaming `productName` means changing the rule first
+(`src-tauri/core/src/updater.rs`).
+
 **Back the private key up.** If it is lost, installed apps can never be updated
 again; they have to be reinstalled by hand.
 
@@ -76,11 +84,37 @@ git tag v0.1.0 && git push origin v0.1.0
 GitHub release with every file above. A tag with a hyphen (`v0.2.0-beta.1`) is
 a pre-release and writes only `latest-beta.json`.
 
+It runs in three steps, so that the key is out of reach of the build:
+
+1. `build` (one per platform, no secrets) makes the bundles with `--no-sign`.
+2. `sign` signs them with `scripts/sign-bundles.mjs`. It compiles nothing,
+   installs the locked npm packages without their install scripts, and gives the
+   key to the signing step alone. It signs only names of this app's bundles at
+   the tagged version.
+3. `publish` writes the manifests and creates the release.
+
+The sign job still trusts the bundles themselves: a compromised build can put
+anything inside one. What it cannot do is take the key.
+
+Third-party actions are pinned to commit SHAs, with the tag in a comment. To
+update one, take the SHA from the action's own repository
+(`git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>*'`; for an
+annotated tag, the line ending `^{}`).
+
 Download the assets into an empty directory and deploy them (below):
 
 ```sh
 gh release download v0.1.0 --dir release-0.1.0
 ```
+
+## Windows: the former name
+
+Version 0.1.0 installed on Windows as `TekWorks`. The installer's hook
+(`src-tauri/windows/hooks.nsh`) removes that install after installing
+`TekWorks Central`; user data is kept. Check it once on a Windows machine before
+publishing a release that changes the hook or `productName`: install 0.1.0, turn
+on start at login, update, and see one entry under installed apps, working
+shortcuts, and the app starting at login.
 
 ## Locally (Linux only)
 

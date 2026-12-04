@@ -19,37 +19,38 @@ import type { InstalledTool } from '~/lib/ipc/schemas'
 
 const OTHER = 'other'
 
-const GROUP_ICONS: Record<string, LucideIcon> = {
-    network: Network,
-    security: ShieldCheck,
-    system: HardDrive,
-    monitoring: Activity,
-    web: Globe,
-    developer: Code,
-    files: Folder,
-    hardware: Cable,
-    utilities: Wrench,
-}
+// Maps: an id comes from a package, and `constructor` is a valid one.
+const GROUP_ICONS = new Map<string, LucideIcon>([
+    ['network', Network],
+    ['security', ShieldCheck],
+    ['system', HardDrive],
+    ['monitoring', Activity],
+    ['web', Globe],
+    ['developer', Code],
+    ['files', Folder],
+    ['hardware', Cable],
+    ['utilities', Wrench],
+])
 
 /** Ids that turning into words would get wrong. */
-const NAMES: Record<string, string> = {
-    dns: 'DNS',
-    ip: 'IP',
-    tls: 'TLS',
-    http: 'HTTP',
-    api: 'API',
-    vpn: 'VPN',
-    wifi: 'Wi-Fi',
-}
+const NAMES = new Map([
+    ['dns', 'DNS'],
+    ['ip', 'IP'],
+    ['tls', 'TLS'],
+    ['http', 'HTTP'],
+    ['api', 'API'],
+    ['vpn', 'VPN'],
+    ['wifi', 'Wi-Fi'],
+])
 
 export function categoryName(id: string): string {
-    const known = NAMES[id]
+    const known = NAMES.get(id)
     if (known) return known
 
     const words = id
         .split('-')
         .filter(Boolean)
-        .map((word) => NAMES[word] ?? word)
+        .map((word) => NAMES.get(word) ?? word)
         .join(' ')
     return words.charAt(0).toUpperCase() + words.slice(1)
 }
@@ -85,7 +86,7 @@ export function groupTools(tools: InstalledTool[]): ToolGroup[] {
             group = {
                 key: top,
                 name: categoryName(top),
-                icon: GROUP_ICONS[top] ?? Folder,
+                icon: GROUP_ICONS.get(top) ?? Folder,
                 tools: [],
                 subs: [],
             }

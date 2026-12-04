@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { CatalogueTool, InstalledTool } from '../ipc/schemas'
-import { frameKey, installBlock } from './describe'
+import { forFrame, frameKey, installBlock } from './describe'
 
 const installed = (id: string, over: Partial<InstalledTool> = {}): InstalledTool => ({
     id,
@@ -47,5 +47,19 @@ describe('installed tools', () => {
         expect(installBlock(tool, true)).toContain('does not include')
         expect(installBlock({ ...tool, canDownload: true }, false)).toBeNull()
         expect(installBlock({ ...tool, compatible: false }, true)).toContain('0.9.0')
+    })
+})
+
+describe('events for frames', () => {
+    const session = { sessionId: 's1', toolId: 'a', url: 'twtool://localhost/s1/' }
+    const event = (toolId: string, sessionId: string | null) =>
+        ({ toolId, sessionId, event: 'scan-progress', data: {} }) as const
+
+    it('reach the tool, or only the session named', () => {
+        expect(forFrame(event('a', null), session)).toBe(true)
+        expect(forFrame(event('a', 's1'), session)).toBe(true)
+        expect(forFrame(event('a', 's2'), session)).toBe(false)
+        expect(forFrame(event('b', null), session)).toBe(false)
+        expect(forFrame(event('b', 's1'), session)).toBe(false)
     })
 })

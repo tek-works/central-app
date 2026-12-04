@@ -103,6 +103,13 @@ pub struct Article {
     pub can_open: bool,
 }
 
+/// The public website, where articles are read. Build-time
+/// `TEKWORKS_WEBSITE_BASE` replaces it.
+const WEBSITE: &str = match option_env!("TEKWORKS_WEBSITE_BASE") {
+    Some(v) if !v.is_empty() => v,
+    _ => "https://tekworks.net",
+};
+
 // ------------------------------------------------------------------ Mapping
 
 /// An address to hand to the webview or the browser: https, or on the API's
@@ -251,22 +258,60 @@ pub async fn article(api: &ApiClient, slug: &str) -> AppResult<Article> {
 
     Ok(Article {
         summary: article_view(api.base(), &a),
-        can_open: safe_url(api.base(), a.url.as_deref()).is_some(),
+        can_open: article_page(api.base(), a.url.as_deref()).is_some(),
         body: a.body,
     })
 }
 
-/// Where "Open on website" goes: only a page of the website itself.
+/// The page "Open on website" may open: a path on the API's origin, or an
+/// address on that origin or the public website's.
+fn article_page(base: &str, raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+
+    crate::site::site_path_url(base, raw).or_else(|| {
+        let url = safe_url(base, Some(raw))?;
+        let origin = Url::parse(&url).ok()?.origin().ascii_serialization();
+        let website = Url::parse(WEBSITE).ok()?.origin().ascii_serialization();
+
+        (origin == base || origin == website).then_some(url)
+    })
+}
+
+/// Where "Open on website" goes.
 pub async fn article_url(api: &ApiClient, slug: &str) -> AppResult<String> {
     let url = fetch_article(api, slug).await?.url;
-    url.as_deref()
-        .and_then(|u| {
-            // Absolute on our origin, or a site path.
-            crate::site::site_path_url(api.base(), u).or_else(|| {
-                safe_url(api.base(), Some(u)).filter(|u| {
-                    Url::parse(u).is_ok_and(|u| u.origin().ascii_serialization() == api.base())
-                })
-            })
-        })
+
+    article_page(api.base(), url.as_deref())
         .ok_or_else(|| AppError::new("not_found", "That article has no page."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_article_opens_on_the_api_or_the_website_only() {
+        let base = "https://app.example";
+        let page = |raw| article_page(base, Some(raw));
+
+        for good in [
+            "https://tekworks.net/blog/view/a/b",
+            "https://app.example/x",
+        ] {
+            assert_eq!(page(good).as_deref(), Some(good));
+        }
+        assert_eq!(page("/x").as_deref(), Some("https://app.example/x"));
+        for bad in [
+            "http://tekworks.net/blog",
+            "https://tekworks.net.evil.example/",
+            "https://evil.example/tekworks.net",
+            "https://user@tekworks.net/",
+            "https://tekworks.net:444/",
+            "//evil.example/",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(page(bad), None, "{bad}");
+        }
+        assert_eq!(article_page(base, None), None);
+    }
 }

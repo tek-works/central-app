@@ -116,6 +116,15 @@
             }
         });
 
+        // WebAssembly of its own compiles, and that is all that was opened up.
+        await attempt("own.wasm", async () => {
+            const { instance } = await window.tw.wasm.instantiate("own.wasm");
+            return instance.exports.f();
+        });
+        await attempt("own.eval", async () => (window.eval("1"), "EVAL WORKS"));
+        await attempt("own.function", async () => (new Function("return 1")(), "EVAL WORKS"));
+        await attempt("own.wasmFetch", fetching("own.wasm"));
+
         await ipc("frame", window, key);
         note("handlers", Object.keys(window.webkit?.messageHandlers || {}));
 

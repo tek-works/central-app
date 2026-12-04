@@ -16,6 +16,7 @@ pub mod manifest;
 mod monitors;
 pub mod net;
 pub mod package;
+mod scan;
 mod serve;
 
 #[cfg(test)]
@@ -51,6 +52,14 @@ const MAX_SESSIONS: usize = 32;
 pub enum ToolEvent {
     /// Installed tools, or what they may do, changed.
     Changed,
+    /// Only the number of some tool's enabled monitors changed.
+    MonitorsChanged,
+    /// News of a scan, for the one page that started it.
+    ScanProgress {
+        tool_id: String,
+        session_id: String,
+        data: Value,
+    },
     MonitorResult {
         tool_id: String,
         data: Value,
@@ -184,6 +193,8 @@ struct Session {
     /// Add-ons loaded into this frame: `(id, folder)`.
     addons: Vec<(String, String)>,
     made: Instant,
+    /// Dropped with the session, which is how what it has running learns of it.
+    closed: Arc<tokio::sync::watch::Sender<()>>,
 }
 
 pub struct Config {
@@ -212,6 +223,8 @@ pub struct Tools {
     changes: tokio::sync::Mutex<()>,
     limits: host::Limits,
     events: Events,
+    /// Each installed folder's icon as a `data:` URL. A folder never changes.
+    icons: Mutex<HashMap<String, Option<String>>>,
     /// Set if the platform's webview cannot keep a tool in its frame.
     no_sandbox: std::sync::atomic::AtomicBool,
 }
@@ -230,6 +243,10 @@ fn random_id() -> String {
 
 fn not_installed() -> AppError {
     AppError::new("not_found", "That tool is not installed.")
+}
+
+fn out_of_date() -> AppError {
+    AppError::new("not_found", "This tool page is out of date. Reopen it.")
 }
 
 fn incompatible(message: impl Into<String>) -> AppError {
@@ -302,6 +319,7 @@ impl Tools {
             changes: Default::default(),
             limits: Default::default(),
             events: Box::new(events),
+            icons: Default::default(),
             no_sandbox: Default::default(),
         };
 
@@ -414,20 +432,25 @@ impl Tools {
             .collect()
     }
 
+    fn icon(&self, entry: &Entry) -> Option<String> {
+        self.icons
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(entry.folder.clone())
+            .or_insert_with(|| {
+                let bytes = std::fs::read(self.folder(entry).join("icon.png")).ok()?;
+                bytes.starts_with(b"\x89PNG\r\n\x1a\n").then(|| {
+                    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    format!("data:image/png;base64,{data}")
+                })
+            })
+            .clone()
+    }
+
     fn view(&self, installed: &Installed, id: &str, entry: &Entry) -> InstalledTool {
         let reason = self.disabled(installed, entry);
-        let icon = std::fs::read(self.folder(entry).join("icon.png"))
-            .ok()
-            .filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n"))
-            .map(|b| {
-                let data = base64::engine::general_purpose::STANDARD.encode(b);
-                format!("data:image/png;base64,{data}")
-            });
-        let monitors = self
-            .hub
-            .monitor_rows(Some(id))
-            .map(|rows| rows.iter().filter(|r| monitors::enabled(r)).count())
-            .unwrap_or(0);
+        let icon = self.icon(entry);
+        let monitors = self.enabled_monitors(id).unwrap_or(0);
 
         InstalledTool {
             id: id.to_string(),
@@ -456,6 +479,11 @@ impl Tools {
 
     pub fn list(&self) -> Vec<InstalledTool> {
         let installed = self.installed();
+        // Forget the icons of folders that are gone.
+        self.icons
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|folder, _| installed.tools.values().any(|e| e.folder == *folder));
         installed
             .tools
             .iter()
@@ -1136,6 +1164,7 @@ impl Tools {
                 folder: entry.folder,
                 addons: addons.into_iter().map(|(id, e)| (id, e.folder)).collect(),
                 made: Instant::now(),
+                closed: Default::default(),
             },
         );
 
@@ -1150,15 +1179,25 @@ impl Tools {
         self.sessions().remove(session_id);
     }
 
+    fn session_closed(&self, session_id: &str) -> AppResult<tokio::sync::watch::Receiver<()>> {
+        self.sessions()
+            .get(session_id)
+            .map(|s| s.closed.subscribe())
+            .ok_or_else(out_of_date)
+    }
+
     /// A live session: its tool, and the add-ons in its frame that are still
     /// installed, unchanged and allowed to run.
     fn session(&self, session_id: &str) -> AppResult<(Entry, Vec<(String, Entry)>)> {
-        let gone = || AppError::new("not_found", "This tool page is out of date. Reopen it.");
-        let session = self.sessions().get(session_id).cloned().ok_or_else(gone)?;
+        let session = self
+            .sessions()
+            .get(session_id)
+            .cloned()
+            .ok_or_else(out_of_date)?;
         let installed = self.installed();
         let tool = self.runnable(&installed, &session.tool_id)?;
         if tool.folder != session.folder {
-            return Err(gone());
+            return Err(out_of_date());
         }
         let addons = self
             .active_addons(&installed, &session.tool_id)

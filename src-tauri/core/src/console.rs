@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 use url::Url;
 
 use crate::error::{AppError, AppResult};
-use crate::signature::TrustedKey;
+use crate::signature::{TrustedKey, comment_field};
 
 const RELEASES_API: &str = "https://api.github.com/repos/tek-works/central-cli/releases/latest";
 const DOWNLOADS: &str = "https://github.com/tek-works/central-cli/releases/download";
@@ -143,13 +143,8 @@ fn stable_version(tag: &str) -> Option<Version> {
 /// separated `key:value` fields. Both fields must be there and match: the key
 /// also signs the app itself, which must not pass for `twc`.
 fn signed_for(comment: &str, file: &str, version: &str) -> bool {
-    let field = |name: &str| {
-        let mut values = comment.split('\t').filter_map(|f| f.strip_prefix(name));
-        let first = values.next();
-        first.filter(|_| values.next().is_none())
-    };
-
-    field("file:") == Some(file) && field("version:") == Some(version)
+    comment_field(comment, "file:") == Some(file)
+        && comment_field(comment, "version:") == Some(version)
 }
 
 /// https on GitHub's own hosts, which is where release downloads go.

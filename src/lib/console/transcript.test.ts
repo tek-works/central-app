@@ -1,6 +1,20 @@
 import { describe, expect, it } from 'vitest'
 
-import { append, MAX_TEXT, recall, remember, type Entry } from './transcript'
+import { MAX_TEXT, append, fitLine, recall, remember, type Entry } from './transcript'
+
+describe('the command line', () => {
+    const bytes = (text: string) => new TextEncoder().encode(text).length
+
+    it('is limited by bytes, not by characters', () => {
+        expect(fitLine('a'.repeat(5000))).toHaveLength(4096)
+        expect(bytes(fitLine('é'.repeat(4000)))).toBe(4096)
+        // Never half of a character.
+        const emoji = fitLine('a' + '\u{1F600}'.repeat(2000))
+        expect(bytes(emoji)).toBe(4093)
+        expect(emoji.endsWith('\u{1F600}')).toBe(true)
+        expect(fitLine('short ✓')).toBe('short ✓')
+    })
+})
 
 describe('console transcript', () => {
     it('joins output of one stream and keeps commands apart', () => {

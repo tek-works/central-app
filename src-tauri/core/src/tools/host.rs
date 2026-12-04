@@ -2,23 +2,27 @@
 //! is and what it may do is looked up here, every time.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use base64::Engine as _;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
+use tokio::sync::{Semaphore, watch};
 
 use super::manifest::{MONITOR_TYPE, Permission};
 use super::monitors::Monitor;
-use super::{ToolEvent, Tools, net};
+use super::{ToolEvent, Tools, net, scan};
 use crate::data::{Query, Severity, SyncStatus, iso, parse_iso};
 use crate::error::{AppError, AppResult};
 
 const MAX_SAVE: usize = 10 * 1024 * 1024;
 const NET_AT_ONCE_PER_TOOL: usize = 8;
 const NET_AT_ONCE: usize = 32;
+const MAX_SCAN_PORTS: usize = 65_535;
+const SCAN_TIMEOUT_MS: u64 = 1000;
 
 /// What the shell has to do to answer a call.
 #[derive(Debug)]
@@ -46,6 +50,42 @@ pub(super) struct Limits {
     running: Mutex<HashMap<String, usize>>,
     puts: Mutex<HashMap<String, u32>>,
     saving: Mutex<HashSet<String>>,
+    /// The one scan each tool may be running.
+    scans: Mutex<HashMap<String, Scanning>>,
+    /// Outlives a scan, so starting again does not earn another burst.
+    paces: Mutex<HashMap<String, Arc<Mutex<scan::Pace>>>>,
+    places: Places,
+}
+
+/// The connects of all scans together.
+struct Places(Arc<Semaphore>);
+
+impl Default for Places {
+    fn default() -> Self {
+        Self(Arc::new(Semaphore::new(scan::AT_ONCE)))
+    }
+}
+
+struct Scanning {
+    session: String,
+    id: String,
+    stop: watch::Sender<bool>,
+}
+
+/// A running scan's entry, removed when dropped.
+struct ScanSlot<'a> {
+    limits: &'a Limits,
+    tool: String,
+}
+
+impl Drop for ScanSlot<'_> {
+    fn drop(&mut self) {
+        self.limits
+            .scans
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.tool);
+    }
 }
 
 fn slow_down() -> AppError {
@@ -72,7 +112,6 @@ impl Limits {
 
     /// A network operation in flight, released when dropped.
     fn network(&self, tool: &str) -> AppResult<Running<'_>> {
-        self.take(tool, "net", 60.0, 10.0)?;
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let total: usize = running.values().sum();
         let mine = running.entry(tool.to_string()).or_default();
@@ -82,6 +121,8 @@ impl Limits {
                 "Too many network operations at once.",
             ));
         }
+        // Last, so a call refused above costs nothing.
+        self.take(tool, "net", 60.0, 10.0)?;
         *mine += 1;
 
         Ok(Running {
@@ -90,8 +131,57 @@ impl Limits {
         })
     }
 
+    /// Claim the tool's one scan.
+    fn start_scan(
+        &self,
+        tool: &str,
+        session: &str,
+        id: &str,
+    ) -> AppResult<(ScanSlot<'_>, watch::Receiver<bool>)> {
+        let mut scans = self.scans.lock().unwrap_or_else(|e| e.into_inner());
+        if scans.contains_key(tool) {
+            return Err(AppError::new("limit", "A scan is already running."));
+        }
+        let (stop, stopped) = watch::channel(false);
+        scans.insert(
+            tool.to_string(),
+            Scanning {
+                session: session.to_string(),
+                id: id.to_string(),
+                stop,
+            },
+        );
+
+        Ok((
+            ScanSlot {
+                limits: self,
+                tool: tool.to_string(),
+            },
+            stopped,
+        ))
+    }
+
+    /// Only the page that started a scan can stop it.
+    fn cancel_scan(&self, tool: &str, session: &str, id: &str) -> bool {
+        self.scans
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(tool)
+            .filter(|s| s.session == session && s.id == id)
+            .is_some_and(|s| s.stop.send(true).is_ok())
+    }
+
+    fn pace(&self, tool: &str) -> Arc<Mutex<scan::Pace>> {
+        self.paces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(tool.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(scan::Pace::new(scan::BURST, scan::PER_SECOND))))
+            .clone()
+    }
+
     /// Whether to trim the tool's records on this put.
-    fn due_trim(&self, tool: &str) -> bool {
+    pub(super) fn due_trim(&self, tool: &str) -> bool {
         let mut puts = self.puts.lock().unwrap_or_else(|e| e.into_inner());
         let n = puts.entry(tool.to_string()).or_default();
         *n = n.wrapping_add(1);
@@ -204,6 +294,61 @@ struct Connect {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Scan {
+    scan_id: String,
+    host: String,
+    ports: Vec<u16>,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScanId {
+    scan_id: String,
+}
+
+fn check_scan_id(id: &str) -> AppResult<()> {
+    let ok = (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+
+    ok.then_some(())
+        .ok_or_else(|| AppError::invalid("A scanId is 1 to 64 letters, digits, - or _."))
+}
+
+/// The ports to try, in the order given, each once.
+fn ports_to_scan(asked: &[u16]) -> AppResult<Vec<u16>> {
+    if asked.is_empty() || asked.len() > MAX_SCAN_PORTS || asked.contains(&0) {
+        return Err(AppError::invalid(
+            "ports is 1 to 65535 ports, each 1 to 65535.",
+        ));
+    }
+    let mut seen = vec![false; usize::from(u16::MAX) + 1];
+
+    Ok(asked
+        .iter()
+        .copied()
+        .filter(|p| !std::mem::replace(&mut seen[usize::from(*p)], true))
+        .collect())
+}
+
+/// Do `work` unless the session ends first, which drops it and with it every
+/// connection it has open.
+async fn while_open<T>(
+    mut closed: watch::Receiver<()>,
+    work: impl Future<Output = AppResult<T>>,
+) -> AppResult<T> {
+    tokio::select! {
+        biased;
+        // Nothing is ever sent: this ends when the session is dropped.
+        _ = closed.changed() => Err(AppError::new("not_found", "This tool page was closed.")),
+        done = work => done,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Http {
     url: String,
     method: Option<String>,
@@ -255,17 +400,18 @@ pub(super) fn file_name(raw: &str) -> String {
     }
 }
 
-/// The permission a method needs, if any. `Err`: no such method.
-fn needs(method: &str) -> AppResult<Option<Permission>> {
+/// The permissions a method needs. `Err`: no such method.
+fn needs(method: &str) -> AppResult<&'static [Permission]> {
     Ok(match method {
         "app.info" | "storage.put" | "storage.query" | "storage.delete" | "storage.kv.get"
-        | "storage.kv.set" | "storage.kv.delete" | "sync.status" | "sync.request" => None,
-        "net.resolve" => Some(Permission::NetDns),
-        "net.tcpConnect" => Some(Permission::NetTcp),
-        "net.http" => Some(Permission::NetHttp),
-        "alerts.raise" => Some(Permission::Notifications),
-        "monitors.set" | "monitors.list" | "monitors.remove" => Some(Permission::Monitors),
-        "files.save" => Some(Permission::FilesSave),
+        | "storage.kv.set" | "storage.kv.delete" | "sync.status" | "sync.request" => &[],
+        "net.resolve" => &[Permission::NetDns],
+        "net.tcpConnect" => &[Permission::NetTcp],
+        "net.tcpScan" | "net.tcpScanCancel" => &[Permission::NetTcp, Permission::NetScan],
+        "net.http" => &[Permission::NetHttp],
+        "alerts.raise" => &[Permission::Notifications],
+        "monitors.set" | "monitors.list" | "monitors.remove" => &[Permission::Monitors],
+        "files.save" => &[Permission::FilesSave],
         _ => return Err(AppError::new("not_found", "There is no such function.")),
     })
 }
@@ -286,17 +432,90 @@ impl Tools {
         self.limits.end_save(tool_id);
     }
 
+    /// `net.tcpScan`: resolve and check once, then every port to that address.
+    async fn tcp_scan(
+        &self,
+        tool: &str,
+        session: &str,
+        p: Scan,
+        private: bool,
+    ) -> AppResult<Value> {
+        check_scan_id(&p.scan_id)?;
+        let ports = ports_to_scan(&p.ports)?;
+        let (_slot, mut stop) = self.limits.start_scan(tool, session, &p.scan_id)?;
+        let started = Instant::now();
+        let total = ports.len();
+        let answer = |address: Option<String>, hits: &[scan::Hit], cancelled, error| {
+            json!({
+                "scanId": p.scan_id,
+                "address": address,
+                "total": total,
+                "done": hits.len(),
+                "cancelled": cancelled,
+                "error": error,
+                "durationMs": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "results": hits,
+            })
+        };
+        let lookup = net::resolve(
+            self.resolver.as_ref(),
+            &p.host,
+            private,
+            net::timeout_of(None),
+        );
+        let found = tokio::select! {
+            biased;
+            _ = stop.changed() => return Ok(answer(None, &[], true, None)),
+            found = lookup => found,
+        };
+        let addresses = match found {
+            Ok(found) => found,
+            // A name that does not resolve is an answer about the target.
+            Err(e) if e.code == "network" => {
+                return Ok(answer(None, &[], false, Some(e.message)));
+            }
+            Err(e) => return Err(e),
+        };
+        let address = addresses
+            .iter()
+            .find(|a| a.is_ipv4())
+            .or(addresses.first())
+            .copied()
+            .ok_or_else(|| AppError::network("Could not resolve that name."))?;
+        let job = scan::Job {
+            address,
+            ports,
+            timeout: net::timeout_of(Some(p.timeout_ms.unwrap_or(SCAN_TIMEOUT_MS))),
+            places: self.limits.places.0.clone(),
+            pace: self.limits.pace(tool),
+        };
+        let (hits, cancelled) = scan::run(job, stop, |new, done| {
+            self.emit(ToolEvent::ScanProgress {
+                tool_id: tool.to_string(),
+                session_id: session.to_string(),
+                data: json!({
+                    "scanId": p.scan_id,
+                    "done": done,
+                    "total": total,
+                    "results": new,
+                }),
+            });
+        })
+        .await;
+
+        Ok(answer(Some(address.to_string()), &hits, cancelled, None))
+    }
+
     /// One call from the frame of `session_id`.
     pub async fn call(&self, session_id: &str, method: &str, input: Value) -> AppResult<Outcome> {
         let (tool, addons) = self.session(session_id)?;
+        let closed = self.session_closed(session_id)?;
         let id = tool.manifest.id.clone();
         self.limits.take(&id, "call", 300.0, 100.0)?;
 
         let allowed = Self::effective(&tool, &addons);
-        if let Some(permission) = needs(method)?
-            && !allowed.contains(&permission)
-        {
-            return Err(denied(permission));
+        if let Some(permission) = needs(method)?.iter().find(|p| !allowed.contains(p)) {
+            return Err(denied(*permission));
         }
         let private = allowed.contains(&Permission::NetPrivate);
         let input = if input.is_null() { json!({}) } else { input };
@@ -369,27 +588,37 @@ impl Tools {
             "net.resolve" => {
                 let p: Resolve = params(input)?;
                 let _running = self.limits.network(&id)?;
-                let result = net::dns(
+                let work = net::dns(
                     self.resolver.as_ref(),
                     &p.host,
                     private,
                     net::timeout_of(p.timeout_ms),
-                )
-                .await?;
+                );
+                let result = while_open(closed, work).await?;
                 value(serde_json::to_value(result)?)
             }
             "net.tcpConnect" => {
                 let p: Connect = params(input)?;
                 let _running = self.limits.network(&id)?;
-                let result = net::tcp(
+                let work = net::tcp(
                     self.resolver.as_ref(),
                     &p.host,
                     p.port,
                     private,
                     net::timeout_of(p.timeout_ms),
-                )
-                .await?;
+                );
+                let result = while_open(closed, work).await?;
                 value(serde_json::to_value(result)?)
+            }
+            "net.tcpScan" => {
+                let p: Scan = params(input)?;
+                value(while_open(closed, self.tcp_scan(&id, session_id, p, private)).await?)
+            }
+            "net.tcpScanCancel" => {
+                let p: ScanId = params(input)?;
+                check_scan_id(&p.scan_id)?;
+                let cancelled = self.limits.cancel_scan(&id, session_id, &p.scan_id);
+                value(json!({ "cancelled": cancelled }))
             }
             "net.http" => {
                 let p: Http = params(input)?;
@@ -408,18 +637,15 @@ impl Tools {
                     })
                     .collect::<AppResult<Vec<_>>>()?;
                 let _running = self.limits.network(&id)?;
-                let result = net::http(
-                    self.resolver.as_ref(),
-                    &net::HttpRequest {
-                        url: p.url,
-                        head,
-                        headers,
-                        timeout: net::timeout_of(p.timeout_ms),
-                    },
-                    &self.app_version.to_string(),
-                    private,
-                )
-                .await?;
+                let request = net::HttpRequest {
+                    url: p.url,
+                    head,
+                    headers,
+                    timeout: net::timeout_of(p.timeout_ms),
+                };
+                let app = self.app_version.to_string();
+                let work = net::http(self.resolver.as_ref(), &request, &app, private);
+                let result = while_open(closed, work).await?;
                 value(serde_json::to_value(result)?)
             }
             "alerts.raise" => {
@@ -436,8 +662,7 @@ impl Tools {
             "monitors.list" => value(self.list_monitors(&id)?),
             "monitors.remove" => {
                 let p: MonitorId = params(input)?;
-                self.hub.monitor_delete(&id, Some(&p.id))?;
-                self.emit(ToolEvent::Changed);
+                self.remove_monitor(&id, &p.id)?;
                 value(self.list_monitors(&id)?)
             }
             "files.save" => {
@@ -487,5 +712,34 @@ impl Tools {
             }
             _ => Err(AppError::new("not_found", "There is no such function.")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_refused_for_concurrency_costs_no_rate() {
+        let limits = Limits::default();
+        let held: Vec<_> = (0..NET_AT_ONCE_PER_TOOL)
+            .map(|_| limits.network("t").unwrap())
+            .collect();
+        for _ in 0..500 {
+            assert!(limits.network("t").is_err());
+        }
+        drop(held);
+        // Of the burst of 60, only the 8 that ran are gone.
+        for _ in 0..60 - NET_AT_ONCE_PER_TOOL {
+            drop(limits.network("t").unwrap());
+        }
+    }
+
+    #[test]
+    fn ports_are_tried_once_in_the_order_given() {
+        assert_eq!(ports_to_scan(&[443, 22, 443, 80]).unwrap(), [443, 22, 80]);
+        assert_eq!(ports_to_scan(&[u16::MAX]).unwrap(), [u16::MAX]);
+        assert!(ports_to_scan(&[]).is_err());
+        assert!(ports_to_scan(&[1, 0]).is_err());
     }
 }

@@ -74,7 +74,12 @@ impl Settings {
         self.ui_scale = self.ui_scale.clamp(MIN_SCALE, MAX_SCALE);
         self.sidebar_closed_groups
             .retain(|g| g.len() <= MAX_GROUP_ID);
-        self.sidebar_closed_groups.truncate(MAX_CLOSED_GROUPS);
+        // The newest are at the end: those are the ones to keep.
+        let over = self
+            .sidebar_closed_groups
+            .len()
+            .saturating_sub(MAX_CLOSED_GROUPS);
+        self.sidebar_closed_groups.drain(..over);
         self
     }
 
@@ -180,6 +185,18 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newest_closed_groups_are_kept() {
+        let groups: Vec<String> = (0..150).map(|i| format!("g{i}")).collect();
+        let settings = Settings::default()
+            .patched(&serde_json::json!({ "sidebarClosedGroups": groups }))
+            .unwrap();
+
+        assert_eq!(settings.sidebar_closed_groups.len(), 100);
+        assert_eq!(settings.sidebar_closed_groups[0], "g50");
+        assert_eq!(settings.sidebar_closed_groups[99], "g149");
+    }
     use serde_json::json;
 
     #[test]

@@ -152,6 +152,9 @@ pub fn run() {
                 )?;
             }
 
+            #[cfg(desktop)]
+            commands::autostart::refresh(&handle, &state.data_dir);
+
             app.manage(state);
 
             // Before the window, so "start minimised" knows whether there is a

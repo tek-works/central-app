@@ -152,6 +152,8 @@ export const events = {
         subscribe('notifications-changed', z.unknown(), () => on()),
     dataChanged: (on: () => void) => subscribe('data-changed', z.unknown(), () => on()),
     toolsChanged: (on: () => void) => subscribe('tools-changed', z.unknown(), () => on()),
+    toolMonitorsChanged: (on: () => void) =>
+        subscribe('tool-monitors-changed', z.unknown(), () => on()),
     toolEvent: (on: (event: ToolEvent) => void) =>
         subscribe('tool-event', toolEventSchema, on),
     toolSyncRequest: (on: (request: { toolId: string }) => void) =>

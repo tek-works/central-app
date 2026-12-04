@@ -7,6 +7,15 @@ use minisign_verify::{PublicKey, Signature};
 
 pub struct TrustedKey(PublicKey);
 
+/// The one value of `name` (`file:`, `version:`) in a signed comment, which is
+/// tab separated `key:value` fields. `None` if it is there twice.
+pub fn comment_field<'a>(comment: &'a str, name: &str) -> Option<&'a str> {
+    let mut values = comment.split('\t').filter_map(|f| f.strip_prefix(name));
+    let first = values.next();
+
+    first.filter(|_| values.next().is_none())
+}
+
 impl TrustedKey {
     /// From the base64 of a minisign public key file.
     pub fn parse(raw: &str) -> Option<Self> {

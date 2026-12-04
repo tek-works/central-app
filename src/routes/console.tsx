@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 
 import { Button, EmptyState, Loading, Notice, Page } from '~/components/ui'
 import { cancelCommand, clearConsole, runCommand, useConsole } from '~/lib/console/store'
-import { recall } from '~/lib/console/transcript'
+import { fitLine, recall } from '~/lib/console/transcript'
 import { messageOf } from '~/lib/ipc'
 import { ipc } from '~/lib/ipc/commands'
 import type { ConsoleStatus } from '~/lib/ipc/schemas'
@@ -168,11 +168,10 @@ function Terminal({
                 <input
                     ref={input}
                     value={line}
-                    onChange={(event) => setLine(event.target.value)}
+                    onChange={(event) => setLine(fitLine(event.target.value))}
                     onKeyDown={keys}
                     aria-label="twc command"
                     placeholder={running ? 'Running…' : 'help'}
-                    maxLength={4096}
                     autoComplete="off"
                     autoCapitalize="off"
                     autoCorrect="off"

@@ -10,7 +10,7 @@ The one document the server, the Rust shell (`src-tauri/`) and the React UI (`sr
 | Bundle identifier | `net.tekworks.desktop` (also the credential store service name) |
 | Binary / npm name | `tekworks` / `tekworks-app` |
 | Deep-link scheme | `tekworks://` (a wake-up only; nothing is read from the URL but the fact it arrived) |
-| Version | `0.1.0` in `package.json`, `tauri.conf.json`, `Cargo.toml` |
+| Version | `0.2.0` in `package.json`, `tauri.conf.json`, `Cargo.toml` |
 | Command line client | `twc` (repository `tek-works/central-cli`), built on `tekworks-core`; see Command line client |
 | Platforms | Linux, Windows, macOS now. Keep mobile buildable where it costs nothing (`#[cfg(desktop)]` on desktop-only parts). |
 | Central base URL | Default `https://central.tekworks.net`. Build-time `TEKWORKS_API_BASE` overrides; debug builds also read it at run time. Never a setting, never a webview argument. `http://` is accepted only in debug builds or for loopback. |
@@ -102,13 +102,13 @@ Every command is invoked by this name with these camelCase argument names. Error
 | `nativeDecorations` | boolean | false | OS window frame instead of the app's title bar; applies immediately |
 | `alwaysOnTop` | boolean | false | applies immediately |
 | `sidebarCollapsed` | boolean | false | |
-| `sidebarClosedGroups` | string[] (at most 100, each at most 80 characters) | `[]` | tool groups folded in the sidebar: `"group"` or `"group/sub-group"`; longer lists and entries are dropped |
+| `sidebarClosedGroups` | string[] (at most 100, each at most 80 characters) | `[]` | tool groups folded in the sidebar: `"group"` or `"group/sub-group"`; longer entries are dropped, and of a longer list the newest (last) 100 are kept |
 | `autoCheckUpdates` | boolean | true | check on launch and every 6h |
 | `autoInstallUpdates` | boolean | false | download, install **and restart** without asking (see Updates) |
 | `updateChannel` | `"stable"\|"beta"` | `"stable"` | |
 | `logging` | boolean | true | security-level entries are written even when off |
 
-Autostart is not in `Settings`; the OS is the source of truth (`autostart_get`).
+Autostart is not in `Settings`; the OS is the source of truth (`autostart_get`). An entry that is on is rewritten to point at the running program the first time a packaged release build starts from a new path (an update or reinstall may move it). An entry that is off, or turned off in the system's own startup list, is left alone.
 
 ### Running in the background
 
@@ -180,7 +180,7 @@ Events (Rust to webview): `notifications-changed` and `data-changed` (no payload
 
 The rules behind these are in [tools-contract.md](tools-contract.md); writing a tool is in [tools.md](tools.md). The webview names ids and slugs only. Browsing works signed out.
 
-`Permission` = `"net.dns"|"net.tcp"|"net.http"|"net.private"|"notifications"|"monitors"|"files.save"`. `PermissionInfo` = `{ id: Permission, title, description }` (Rust supplies the words; show them as they are).
+`Permission` = `"net.dns"|"net.tcp"|"net.scan"|"net.http"|"net.private"|"notifications"|"monitors"|"files.save"`. `PermissionInfo` = `{ id: Permission, title, description }` (Rust supplies the words; show them as they are).
 
 `CatalogueVersion` = `{ version, minAppVersion, permissions: PermissionInfo[], size: integer, releasedAt, notes }`
 
@@ -188,7 +188,7 @@ The rules behind these are in [tools-contract.md](tools-contract.md); writing a 
 
 `CatalogueToolDetail` = `CatalogueTool` + `{ description (markdown), versions: CatalogueVersion[] (newest first) }`
 
-`ArticleSummary` = `{ slug, title, summary, author, publishedAt, imageUrl: string|null (https), tags: string[] }`; `Article` = `ArticleSummary` + `{ body (markdown), canOpen: boolean }`
+`ArticleSummary` = `{ slug, title, summary, author, publishedAt, imageUrl: string|null (https), tags: string[] }`; `Article` = `ArticleSummary` + `{ body (markdown), canOpen: boolean }`. `canOpen` is true exactly when `discover_open_article` would open the page: it is on the API's origin or on the public website (see the tools contract).
 
 Markdown is rendered without raw HTML. Links inside it are not opened: nothing takes a URL.
 
@@ -199,7 +199,7 @@ Markdown is rendered without raw HTML. Links inside it are not opened: nothing t
 | `discover_open_repo` | `{ toolId }` | `null` (the https repository address, in the system browser) |
 | `discover_articles` | `{ cursor: string\|null }` | `{ items: ArticleSummary[], nextCursor: string\|null }` |
 | `discover_article` | `{ slug }` | `Article` |
-| `discover_open_article` | `{ slug }` | `null` ("Open on website") |
+| `discover_open_article` | `{ slug }` | `null` ("Open on website": the system browser) |
 
 `InstalledTool` = `{ id, name, version, summary, author, icon: string|null (data: URL), access: "free"|"premium", enabled: boolean (usable now), disabledReason: null|"member"|"targetMissing"|"targetVersion"|"access"|"appTooOld"|"broken", permissions: PermissionInfo[], addonFor: string|null, addons: string[] (installed add-on ids targeting it), updateVersion: string|null, dev: boolean (developer mode), monitors: integer (enabled ones), category: string|null (`"group"` or `"group/sub-group"`, from the installed tool.json) }`. An add-on is listed too; it has no page to open.
 
@@ -231,14 +231,14 @@ For an add-on, say that while enabled it runs inside the target, shares its data
 
 An add-on is only installable while its target is (`incompatible` otherwise). Plans expire after 10 minutes (`not_found`). Added error codes: `bad_signature`, `bad_package`, `incompatible`, `permission_denied`, `blocked_address`, `limit`, `tool_disabled`.
 
-Events: `tools-changed` (no payload), `tool-event` (`{ toolId, event: "monitor-result", data }`; forward to that tool's open frames), `tool-sync-request` (`{ toolId }`: the tool asked for web sync; if its page is showing, open the usual consent prompt through `sync_consent_prompt`).
+Events: `tools-changed` (no payload: what is installed or allowed changed), `tool-monitors-changed` (no payload: only the number of enabled monitors of some tool changed; the UI rereads `tools_installed` and nothing else, and may gather several into one read), `tool-event` (`{ toolId, sessionId: string|null, event: "monitor-result"|"scan-progress", data }`; forward to that tool's open frames, and when `sessionId` is not null only to the frame of that session), `tool-sync-request` (`{ toolId }`: the tool asked for web sync; if its page is showing, open the usual consent prompt through `sync_consent_prompt`).
 
 #### What the UI does with a tool frame
 
 - `<iframe sandbox="allow-scripts" src={ToolSession.url}>`: exactly that sandbox value, no `allow` attribute, never `srcdoc`.
 - Keep a map from `frame.contentWindow` to `sessionId`. On `message`, ignore anything whose `event.source` is not a known frame, or whose `data.tw !== 1` or lacks a string `id` (or number) and `method`. Never take a session or tool id from the message.
 - Forward `tool_call { sessionId, method, params }` and reply to that window with `postMessage({ tw: 1, id, ok: true, result }, "*")` or `{ tw: 1, id, ok: false, error: { code, message } }`.
-- Send nothing else into a frame than replies and `{ tw: 1, event, data }`: `theme` (`{ theme: "dark"|"light", scale: number }`, on each frame load and on change), `visibility` (`{ visible: boolean }`), `monitor-result` (from `tool-event`). Nothing about the account, and nothing from `__TAURI_INTERNALS__`.
+- Send nothing else into a frame than replies and `{ tw: 1, event, data }`: `theme` (`{ theme: "dark"|"light", scale: number }`, on each frame load and on change), `visibility` (`{ visible: boolean }`), `monitor-result` and `scan-progress` (from `tool-event`). Nothing about the account, and nothing from `__TAURI_INTERNALS__`.
 - On `tools-changed`, `tool_open` may now answer differently: close and reopen the frame if the tool's version or add-ons changed, and remove it if the tool is gone or disabled (`tool_call` then rejects with `not_found` or `tool_disabled`).
 
 ## Command line client
@@ -267,7 +267,7 @@ A page that runs `twc` and nothing else. It is not a shell: Rust runs the one bi
 | --- | --- | --- |
 | `console_status` | | `ConsoleStatus` (no network) |
 | `console_install` | | `ConsoleStatus`; downloads, verifies and installs the latest stable release. Already having it is not an error. |
-| `console_run` | `{ line: string (at most 4096 bytes) }` | `ConsoleResult` when the command ends; output arrives meanwhile as `console-output` events |
+| `console_run` | `{ line: string (at most 4096 bytes of UTF-8) }` | `ConsoleResult` when the command ends; output arrives meanwhile as `console-output` events |
 | `console_cancel` | | `null`; stops the running command, if any |
 
 `ConsoleStatus` = `{ supported: boolean (there is a twc build for this computer), installed: boolean, version: string|null }`
@@ -278,6 +278,7 @@ Event `console-output`: `{ stream: "stdout"|"stderr", text: string }`, in whole 
 
 Rules:
 
+- The input field holds at most 4096 bytes of UTF-8, counted as Rust counts them.
 - The line is split on spaces and tabs. `'…'` and `"…"` group words; a backslash escapes a quote, a backslash or a space, and is otherwise itself. An unclosed quote, another control character, more than 64 words or an empty line is `invalid_request`. A first word `twc` is dropped.
 - One command at a time (`busy`). No standard input. A command is stopped after 11 minutes (a sign-in lasts 10) or after 1 MiB of output.
 - Nothing about the app's own session is given to `twc`.
@@ -303,6 +304,14 @@ Added error codes: `no_release` (nothing published yet), `incompatible` (no buil
 Tauri updater, signature-checked against the public key compiled in from `src-tauri/updater.pub` (or build-time `TEKWORKS_UPDATER_PUBKEY`). Endpoint: build-time `TEKWORKS_UPDATER_ENDPOINT`, default `<base>/api/app/v1/updates/<channel file>` where the file is `latest.json` (stable) or `latest-beta.json` (beta). The endpoint and key are not settings. With no key, `canInstall` is false and `reason` says so. A 404 from the endpoint means "no release published", reported as not available, not an error.
 
 The server serves `GET /api/app/v1/updates/<file>` (no auth): the two manifests and the bundle files next to them. Manifests are sent `no-store`. The manifest's bundle URLs point back at this route.
+
+### Which files are accepted
+
+The release key also signs `twc`, so a good signature is not enough. After the plugin has checked it, Rust requires the signed comment to name an app bundle of the kind this install takes, at the offered version: file name (spaces read as `-`) `TekWorks-Central_<version>_…` ending `.AppImage`, `.deb`, `.rpm`, `-setup.exe`, `.msi` or `.app.tar.gz` as installed here, or `TekWorks-Central.app.tar.gz` on macOS. Anything else is refused and not installed. Renaming the product means shipping the app that accepts the new name first.
+
+### Windows: the former name
+
+Builds up to 0.1.0 were installed as `TekWorks`. The NSIS installer removes that installation after installing `TekWorks Central`: its program files, shortcuts (replaced by ones for the new name) and uninstall entry, moving the start-on-login entry to the new program. The bundle identifier is unchanged, so settings, data and the stored sign-in stay. A taskbar pin of the old program is not recreated. The old install is left in place, with its entry, if its program cannot be removed. Uninstalling `TekWorks Central` also removes its start-on-login entry.
 
 ### Installing
 

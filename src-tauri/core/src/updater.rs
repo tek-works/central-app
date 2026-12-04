@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 use crate::settings::UpdateChannel;
+use crate::signature::{TrustedKey, comment_field};
 
 pub const NO_KEY: &str =
     "This build has no update signing key, so it cannot install updates itself.";
@@ -100,6 +101,40 @@ pub fn public_key(raw: Option<&str>) -> Option<String> {
     let key = engine.decode(line).ok()?;
 
     (key.len() == 42 && key.starts_with(b"Ed")).then_some(text)
+}
+
+/// The release key signs more than the app (`twc` too), so a good signature is
+/// not enough: its signed comment must name a bundle of this app, of a kind
+/// this install takes (`endings`, such as `.AppImage`), at `version`.
+///
+/// The names are what the release signs (docs/releasing.md): the product name
+/// with its space (or `-`), then `_<version>_…`; the macOS archive has no more
+/// than the product name.
+pub fn signed_for_app(
+    bytes: &[u8],
+    signature: &str,
+    public_key: &str,
+    version: &str,
+    endings: &[&str],
+) -> bool {
+    TrustedKey::parse(public_key)
+        .and_then(|key| key.verify(bytes, signature))
+        .is_some_and(|comment| app_bundle(&comment, version, endings))
+}
+
+fn app_bundle(comment: &str, version: &str, endings: &[&str]) -> bool {
+    const PRODUCT: &str = "TekWorks-Central";
+    let Some(file) = comment_field(comment, "file:") else {
+        return false;
+    };
+    let file = file.replace(' ', "-");
+    let ours = file.strip_prefix(PRODUCT).is_some_and(|rest| {
+        // The macOS updater archive carries no version in its name.
+        rest == ".app.tar.gz" || rest.starts_with(&format!("_{version}_"))
+    });
+
+    ours && endings.iter().any(|e| file.ends_with(e))
+        && comment_field(comment, "version:") == Some(version)
 }
 
 pub fn is_newer(candidate: &str, current: &str) -> bool {
@@ -208,6 +243,40 @@ mod tests {
         assert_eq!(public_key(Some("")), None);
         assert_eq!(public_key(Some("bm90IGEga2V5")), None);
         assert_eq!(public_key(Some(&KEY.trim()[..40])), None);
+    }
+
+    #[test]
+    fn only_a_bundle_of_this_app_passes_as_an_update() {
+        let comment = |file: &str, v: &str| format!("timestamp:1\tfile:{file}\tversion:{v}");
+        let ok = |file: &str, ending: &str| app_bundle(&comment(file, "0.2.0"), "0.2.0", &[ending]);
+
+        assert!(ok("TekWorks Central_0.2.0_amd64.AppImage", ".AppImage"));
+        assert!(ok("TekWorks-Central_0.2.0_amd64.deb", ".deb"));
+        assert!(ok("TekWorks Central_0.2.0_x64-setup.exe", "-setup.exe"));
+        assert!(ok("TekWorks Central.app.tar.gz", ".app.tar.gz"));
+        assert!(ok(
+            "TekWorks-Central_0.2.0_universal.app.tar.gz",
+            ".app.tar.gz"
+        ));
+
+        // twc, signed with the same key.
+        assert!(!ok("twc-0.2.0-linux-x86_64", ".AppImage"));
+        assert!(!ok("twc-0.2.0-windows-x86_64.exe", ".exe"));
+        // Another kind of install, version or product.
+        assert!(!ok("TekWorks Central_0.2.0_amd64.deb", ".AppImage"));
+        assert!(!ok("TekWorks Central_0.1.0_amd64.deb", ".deb"));
+        assert!(!ok("TekWorks Central Extra.app.tar.gz", ".app.tar.gz"));
+        assert!(!ok("Other_0.2.0_amd64.deb", ".deb"));
+        assert!(!app_bundle(
+            &comment("TekWorks Central_0.2.0_amd64.deb", "0.3.0"),
+            "0.2.0",
+            &[".deb"]
+        ));
+        assert!(!app_bundle(
+            "timestamp:1\tversion:0.2.0",
+            "0.2.0",
+            &[".deb"]
+        ));
     }
 
     #[test]

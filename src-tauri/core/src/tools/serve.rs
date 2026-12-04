@@ -1,12 +1,18 @@
 //! What the tool protocol serves: only the files of the session's own tool (and
 //! the add-ons in its frame), under a policy that leaves the page no network.
+//!
+//! With no `connect-src` a page cannot `fetch` its own `.wasm`, so its bytes are
+//! also served as a script module (`~wasm/<path>`), which `script-src` allows.
 
 use std::fs;
+
+use base64::Engine as _;
 
 use super::{Entry, Tools};
 
 const SDK: &str = include_str!("../../../../sdk/tekworks.js");
 const SDK_PATH: &str = "~sdk/tekworks.js";
+const WASM_PREFIX: &str = "~wasm/";
 
 #[derive(Debug, Clone)]
 pub struct FrameResponse {
@@ -23,7 +29,7 @@ fn policy(origin: &str, session: &str) -> String {
     let own = format!("{origin}/{session}/");
 
     format!(
-        "default-src 'none'; script-src {own}; style-src {own} 'unsafe-inline'; \
+        "default-src 'none'; script-src {own} 'wasm-unsafe-eval'; style-src {own} 'unsafe-inline'; \
          img-src {own} data: blob:; font-src {own} data:; media-src {own}; \
          connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; \
          object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'; \
@@ -39,6 +45,7 @@ fn content_type(path: &str) -> &'static str {
         Some("js" | "mjs") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("json") => "application/json",
+        Some("wasm") => "application/wasm",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
@@ -68,6 +75,19 @@ fn percent_decode(path: &str) -> Option<String> {
     }
 
     String::from_utf8(out).ok()
+}
+
+/// A module whose default export is `bytes`.
+fn bytes_module(bytes: &[u8]) -> Vec<u8> {
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+
+    format!(
+        "const s = atob(\"{data}\");\n\
+         const b = new Uint8Array(s.length);\n\
+         for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);\n\
+         export default b;\n"
+    )
+    .into_bytes()
 }
 
 /// Add the SDK before anything of the tool's, and each add-on after it.
@@ -156,6 +176,12 @@ impl Tools {
             return Some((content_type(path), body.into_bytes()));
         }
 
+        let (path, as_module) = match path.strip_prefix(WASM_PREFIX) {
+            // Only ever a `.wasm` file: nothing else becomes a script this way.
+            Some(rest) if content_type(rest) == "application/wasm" => (rest, true),
+            Some(_) => return None,
+            None => (path, false),
+        };
         let (entry, path) = match path.strip_prefix("~addon/") {
             Some(rest) => {
                 let (id, path) = rest.split_once('/')?;
@@ -180,6 +206,9 @@ impl Tools {
         }
         let mut body = fs::read(file).ok()?;
 
+        if as_module {
+            return Some(("text/javascript; charset=utf-8", bytes_module(&body)));
+        }
         if tool.manifest.entry.as_deref() == Some(path) && entry.folder == tool.folder {
             body = inject(&String::from_utf8_lossy(&body), session, &addons).into_bytes();
         }

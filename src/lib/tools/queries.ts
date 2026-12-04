@@ -38,6 +38,21 @@ export function useToolEvents() {
         [client]
     )
 
+    // A tool may change its monitors many times in a row: read once for them.
+    useEffect(() => {
+        let waiting: number | undefined
+        const stop = events.toolMonitorsChanged(() => {
+            waiting ??= window.setTimeout(() => {
+                waiting = undefined
+                void client.invalidateQueries({ queryKey: INSTALLED })
+            }, 500)
+        })
+        return () => {
+            stop()
+            clearTimeout(waiting)
+        }
+    }, [client])
+
     // Access and updates, once per start and per account. Quiet when offline:
     // what is installed keeps working.
     const checked = useQuery({

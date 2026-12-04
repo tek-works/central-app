@@ -45,6 +45,7 @@ Two steps. `tool_install_prepare` downloads the package, verifies it and returns
 | --- | --- |
 | `net.dns` | resolve names |
 | `net.tcp` | open TCP connections to public addresses |
+| `net.scan` | with `net.tcp`: try many ports of one host quickly (`net.tcpScan`) |
 | `net.http` | HTTP(S) requests to public addresses |
 | `net.private` | lets the net permissions also reach private, loopback and link-local addresses |
 | `notifications` | raise local alerts |
@@ -55,11 +56,33 @@ Storage in the tool's own namespace needs no permission. The member approves the
 
 ## Sandbox
 
-A tool's UI runs in an `<iframe sandbox="allow-scripts">` with an opaque origin, served by the app from a custom protocol that reads only that tool's installed folder, with a CSP allowing its own scripts, styles, images and fonts and **no network** (`connect-src 'none'`). It has no access to Tauri IPC; this must be verified on the real webview, not assumed. Opening a tool (`tool_open`) makes a session with its own random address; every call goes to Rust as `tool_call { sessionId, method, params }`, and Rust derives the tool and its permissions from the session. It talks to the app by `postMessage`; the app page maps the frame's window to the session, never reading an id from the message, and forwards to Rust. Closing the frame ends the session (`tool_close`). The app's CSP lets frames load only from that protocol.
+A tool's UI runs in an `<iframe sandbox="allow-scripts">` with an opaque origin, served by the app from a custom protocol that reads only that tool's installed folder, with a CSP allowing its own scripts, styles, images and fonts, compiling WebAssembly (`'wasm-unsafe-eval'`; JavaScript `eval` stays refused) and **no network** (`connect-src 'none'`). It has no access to Tauri IPC; this must be verified on the real webview, not assumed. Opening a tool (`tool_open`) makes a session with its own random address; every call goes to Rust as `tool_call { sessionId, method, params }`, and Rust derives the tool and its permissions from the session. It talks to the app by `postMessage`; the app page maps the frame's window to the session, never reading an id from the message, and forwards to Rust. Closing the frame ends the session (`tool_close`). The app's CSP lets frames load only from that protocol.
 
-Messages: tool to app `{ tw: 1, id, method, params }`; app to tool `{ tw: 1, id, ok: true, result }` or `{ tw: 1, id, ok: false, error: { code, message } }`; app events `{ tw: 1, event, data }` (`theme`, `monitor-result`, `visibility`).
+Messages: tool to app `{ tw: 1, id, method, params }`; app to tool `{ tw: 1, id, ok: true, result }` or `{ tw: 1, id, ok: false, error: { code, message } }`; app events `{ tw: 1, event, data }` (`theme`, `monitor-result`, `scan-progress`, `visibility`).
 
-Methods: `app.info`; `storage.put/query/delete` (data type, series, time range, paged), `storage.kv.get/set/delete`; `net.resolve`, `net.tcpConnect` ({host, port, timeoutMs} → {open, latencyMs, error}), `net.http` ({url, method: GET|HEAD, headers, timeoutMs} → {status, headers, body capped, latencyMs, tls}); `alerts.raise`; `monitors.set/list/remove`; `files.save`; `sync.status`, `sync.request` (opens the app's own consent prompt; a tool can never grant itself anything). A small SDK for tool authors lives in `sdk/`.
+Methods: `app.info`; `storage.put/query/delete` (data type, series, time range, paged), `storage.kv.get/set/delete`; `net.resolve`, `net.tcpConnect` ({host, port, timeoutMs} → {open, reason, latencyMs, address, error}), `net.tcpScan`, `net.tcpScanCancel` (below), `net.http` ({url, method: GET|HEAD, headers, timeoutMs} → {status, headers, body capped, latencyMs, tls}); `alerts.raise`; `monitors.set/list/remove`; `files.save`; `sync.status`, `sync.request` (opens the app's own consent prompt; a tool can never grant itself anything). A small SDK for tool authors lives in `sdk/`.
+
+Closing a session (the frame is removed, the tool is updated, turned off or uninstalled) aborts the network operations it has in flight, scans included.
+
+### TCP results
+
+`reason` is one of `"open"`, `"refused"` (the host answered and refused), `"timeout"` (nothing answered in time), `"unreachable"` (no route to the host or network) and `"error"` (anything else, a failed lookup included). These words do not change; `error` is a description for people. `latencyMs` is set for `open` and `refused`, else null. `address` is the address that was connected to, null when none was. A connection that reaches itself (possible on this computer when nothing listens) is `refused`, never `open`.
+
+### Port scans
+
+`net.tcpScan` ({scanId, host, ports, timeoutMs}) needs `net.tcp` **and** `net.scan`, plus `net.private` for a local address. It is a separate permission, not a wider meaning of `net.tcp`: a member who approved `net.tcp` agreed to a few connections at a time, so the faster rate is asked for by name, before install or on the update that first wants it.
+
+- `scanId`: 1 to 64 letters, digits, `-` or `_`, chosen by the tool. `ports`: 1 to 65535 integers, each 1..65535; duplicates are dropped and the rest are tried in the order given. `timeoutMs`: per connection, 100 to 30000, default 1000.
+- The host is resolved once and every connection goes to one checked address (the first IPv4 answer, else the first). The same address rules apply as everywhere: local needs `net.private`; multicast, broadcast and reserved are never reachable. Nothing is sent on a connection.
+- Rate: per tool, bursts of 100 then 200 connections a second, carried over from one scan to the next. At most 128 connections of scans are open at once, across all tools. One scan at a time per tool (`limit`). Scans do not use the 8-at-once, 10-a-second allowance of the other net calls.
+- While it runs, the app sends the session that started it `scan-progress` events `{ scanId, done, total, results }`, several results at a time, at most about ten events a second.
+- The call resolves when the scan ends: `{ scanId, address, total, done, cancelled, error, durationMs, results }`. `results` holds every port tried, ascending, and is authoritative; progress events are a preview and the last may arrive after the reply. A name that does not resolve gives `address: null`, `error` set and no results. `blocked_address` and the other call errors reject.
+- A result is `[port, reason, latencyMs|null]`, in events and in the reply.
+- `net.tcpScanCancel` ({scanId}) → {cancelled: boolean}: stops the session's own scan with that id, aborting its connections; the scan call then resolves with `cancelled: true` and what it had. `false`: no such scan is running.
+
+### WebAssembly
+
+A tool may ship `.wasm` files under `ui/` and compile them. Because the page has no `connect-src`, it cannot `fetch` them; instead the protocol serves `/<session>/~wasm/<path of a .wasm file>` as a script module whose default export is the file's bytes (`Uint8Array`), loaded with `import()` under `script-src`. The SDK wraps this as `tw.wasm.bytes(path)` and `tw.wasm.instantiate(path, imports)`. Files are also served directly as `application/wasm`. WebAssembly has no network or DOM access of its own: it can only do what the page's script could.
 
 ## Monitors
 
@@ -97,10 +120,11 @@ Limits the server applies:
 - a bearer that is sent and not accepted is 401 `unauthorized` on the tool routes, even where none is needed;
 - `slug` is opaque: letters, digits, `-` and `_`;
 - `iconUrl` and `imageUrl` are on the site's own origin or https. `iconUrl` changes with the version;
+- an article's `url` is on the API's origin (absolute or a path) or on the public website, `https://tekworks.net` (build-time `TEKWORKS_WEBSITE_BASE`); the app opens nothing else;
 - a package is at most 20 MiB (60 MiB unpacked, 2000 entries), `tool.json` at most 64 KiB, `icon.png` at most 256 KiB, a signature file at most 4 KiB, release notes at most 4000 characters, a description at most 20 000;
 - version parts have no leading zeros and at most 9 digits.
 
-Admins publish through the website: upload a package and its signature; the server validates the zip and `tool.json`, verifies the signature against its configured public key (`TOOLS_PUBLIC_KEY`) and refuses a version that already exists. Publishing and unpublishing are per version; an unpublished version is not downloadable.
+Admins publish through the website: upload a package and its signature; the server validates the zip and `tool.json` (it must know every permission id above), verifies the signature against its configured public key (`TOOLS_PUBLIC_KEY`) and refuses a version that already exists. Publishing and unpublishing are per version; an unpublished version is not downloadable.
 
 ## App UI
 

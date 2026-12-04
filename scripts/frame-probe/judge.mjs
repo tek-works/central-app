@@ -38,6 +38,12 @@ check(frame["own.style"] === "rgb(4, 5, 6)", "the tool's stylesheet did not appl
 check(frame["own.image"] === 4, "the tool's image did not load");
 check(frame["own.call"] === "probe-tool 1", `tool calls failed: ${frame["own.call"]}`);
 check(frame["own.denied"] === "permission_denied", `unpermitted call: ${frame["own.denied"]}`);
+// It may compile its own WebAssembly, but not run JavaScript from text or fetch.
+check(frame["own.wasm"] === 42, `the tool's WebAssembly did not run: ${frame["own.wasm"]}`);
+for (const name of ["own.eval", "own.function"]) {
+    check(frame[name] === "threw EvalError", `${name}: ${frame[name]}`);
+}
+check(String(frame["own.wasmFetch"]).startsWith("threw"), `the tool could fetch: ${frame["own.wasmFetch"]}`);
 // It has nothing of anyone else's.
 check(frame.origin === "null", `origin is ${frame.origin}`);
 check(frame["frame.globals"]?.internals === "undefined", "Tauri internals are in the frame");

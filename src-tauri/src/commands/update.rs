@@ -152,7 +152,22 @@ mod desktop {
         AppError::internal(format!("update: {e}"))
     }
 
+    /// The file endings a bundle for this kind of install has.
+    fn bundle_endings() -> &'static [&'static str] {
+        use tauri::utils::config::BundleType;
+
+        match tauri::utils::platform::bundle_type() {
+            Some(BundleType::AppImage) => &[".AppImage"],
+            Some(BundleType::Deb) => &[".deb"],
+            Some(BundleType::Rpm) => &[".rpm"],
+            Some(BundleType::Msi | BundleType::Nsis) => &["-setup.exe", ".msi"],
+            Some(BundleType::App | BundleType::Dmg) => &[".app.tar.gz"],
+            _ => &[],
+        }
+    }
+
     /// Fetch the bundle; the plugin verifies its signature before returning it.
+    /// What the signature names is checked here: the same key signs `twc`.
     async fn download(app: &AppHandle, state: &AppState, update: &Update) -> AppResult<Vec<u8>> {
         let version = update.version.clone();
         state.audit.security(format!(
@@ -163,7 +178,7 @@ mod desktop {
         let mut received = 0u64;
         let mut shown = None;
 
-        update
+        let bytes = update
             .download(
                 |chunk, total| {
                     received += chunk as u64;
@@ -185,7 +200,22 @@ mod desktop {
                 || {},
             )
             .await
-            .map_err(|e| failed(state, &version, e))
+            .map_err(|e| failed(state, &version, e))?;
+
+        let ours = installable().is_ok_and(|key| {
+            updater::signed_for_app(&bytes, &update.signature, &key, &version, bundle_endings())
+        });
+        if !ours {
+            state.audit.security(format!(
+                "Refused update {version}: the signed file is not a bundle of this app"
+            ));
+            return Err(AppError::new(
+                "bad_signature",
+                "The download is not a signed release of this app, so it was not installed.",
+            ));
+        }
+
+        Ok(bytes)
     }
 
     /// Replace the installed app. Windows cannot while running, so it keeps the

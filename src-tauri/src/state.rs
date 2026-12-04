@@ -114,9 +114,22 @@ fn tools_key() -> &'static str {
 fn tool_event(app: &AppHandle, event: ToolEvent) {
     let _ = match event {
         ToolEvent::Changed => app.emit("tools-changed", ()),
+        ToolEvent::MonitorsChanged => app.emit("tool-monitors-changed", ()),
         ToolEvent::MonitorResult { tool_id, data } => app.emit(
             "tool-event",
-            serde_json::json!({ "toolId": tool_id, "event": "monitor-result", "data": data }),
+            serde_json::json!({
+                "toolId": tool_id, "sessionId": null, "event": "monitor-result", "data": data,
+            }),
+        ),
+        ToolEvent::ScanProgress {
+            tool_id,
+            session_id,
+            data,
+        } => app.emit(
+            "tool-event",
+            serde_json::json!({
+                "toolId": tool_id, "sessionId": session_id, "event": "scan-progress", "data": data,
+            }),
         ),
         ToolEvent::SyncRequest { tool_id } => app.emit(
             "tool-sync-request",

@@ -9,6 +9,7 @@ import { messageOf } from '~/lib/ipc'
 import { events, ipc } from '~/lib/ipc/commands'
 import type { InstalledTool, ToolSession } from '~/lib/ipc/schemas'
 import { createBridge, type Bridge } from '~/lib/tools/bridge'
+import { forFrame } from '~/lib/tools/describe'
 import { Button, EmptyState, Loading } from './ui'
 
 /** What a frame is told about the look of the app. */
@@ -62,7 +63,7 @@ function Frame({
         const onVisibility = () => current.emit('visibility', currentVisibility())
         document.addEventListener('visibilitychange', onVisibility)
         const stop = events.toolEvent((event) => {
-            if (event.toolId === session.toolId) current.emit(event.event, event.data)
+            if (forFrame(event, session)) current.emit(event.event, event.data)
         })
 
         return () => {

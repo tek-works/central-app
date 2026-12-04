@@ -12,6 +12,8 @@
     if (window.tw) return;
 
     const config = window.__tekworks || { extensionPoints: [] };
+    // `<origin>/<session>/`: this script is served from `~sdk/` under it.
+    const root = new URL("../", document.currentScript.src).href;
     const pending = new Map();
     const listeners = new Map();
     let next = 0;
@@ -59,6 +61,60 @@
         else waiting.reject(new TekWorksError(data.error?.code ?? "internal", data.error?.message ?? "Failed."));
     });
 
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    // A scan's results travel as [port, reason, latencyMs].
+    const unpack = (results) => results.map(([port, reason, latencyMs]) => ({ port, reason, latencyMs }));
+
+    async function tcpScan({ onProgress, signal, ...request }) {
+        const scanId = "scan-" + Date.now().toString(36) + "-" + ++next;
+        if (signal?.aborted) {
+            const total = new Set(request.ports).size;
+            return { scanId, address: null, total, done: 0, cancelled: true, error: null, durationMs: 0, results: [] };
+        }
+        let finished = false;
+        const stopListening = onProgress
+            ? tw.on("scan-progress", (data) => {
+                  if (finished || data.scanId !== scanId) return;
+                  deliver(onProgress, { done: data.done, total: data.total, results: unpack(data.results) });
+              })
+            : null;
+        // Asked again if the app has not started the scan yet.
+        const cancel = async () => {
+            while (!finished) {
+                const { cancelled } = await call("net.tcpScanCancel", { scanId }).catch(() => ({ cancelled: false }));
+                if (cancelled) return;
+                await sleep(50);
+            }
+        };
+        try {
+            const running = call("net.tcpScan", { ...request, scanId });
+            signal?.addEventListener("abort", cancel, { once: true });
+            const reply = await running;
+            return { ...reply, results: unpack(reply.results) };
+        } finally {
+            finished = true;
+            signal?.removeEventListener("abort", cancel);
+            stopListening?.();
+        }
+    }
+
+    async function wasmBytes(path) {
+        const url = new URL(path, document.baseURI).href;
+        if (!url.startsWith(root) || !url.endsWith(".wasm")) {
+            throw new TekWorksError("invalid_request", "Give the path of a .wasm file of this tool.");
+        }
+        // The page may not fetch, so the app wraps the file in a script module.
+        let module;
+        try {
+            module = await import(root + "~wasm/" + url.slice(root.length));
+        } catch {
+            throw new TekWorksError("not_found", `${path} could not be loaded.`);
+        }
+        // A module is loaded once: hand out copies.
+        return module.default.slice();
+    }
+
     // Extension points: the tool listens, add-ons add. Either may come first.
     const contributions = new Map();
     const handlers = new Map();
@@ -96,7 +152,12 @@
         net: {
             resolve: (request) => call("net.resolve", request),
             tcpConnect: (request) => call("net.tcpConnect", request),
+            tcpScan,
             http: (request) => call("net.http", request),
+        },
+        wasm: {
+            bytes: wasmBytes,
+            instantiate: async (path, imports) => WebAssembly.instantiate(await wasmBytes(path), imports),
         },
         alerts: { raise: (alert) => call("alerts.raise", alert) },
         monitors: {
@@ -109,7 +170,7 @@
             status: () => call("sync.status"),
             request: () => call("sync.request"),
         },
-        /** `theme`, `visibility`, `monitor-result`. Returns a function that stops listening. */
+        /** `theme`, `visibility`, `monitor-result`, `scan-progress`. Returns a function that stops listening. */
         on(event, listener) {
             if (!listeners.has(event)) listeners.set(event, new Set());
             listeners.get(event).add(listener);

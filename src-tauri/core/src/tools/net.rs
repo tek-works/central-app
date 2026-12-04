@@ -245,11 +245,81 @@ pub async fn dns(
 
 // ------------------------------------------------------------------ TCP
 
+/// What a connection attempt found. The words are part of the tool API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reason {
+    Open,
+    Refused,
+    Timeout,
+    Unreachable,
+    Error,
+}
+
+pub struct Attempt {
+    pub reason: Reason,
+    /// For an answer from the host: open or refused.
+    pub latency_ms: Option<u64>,
+    /// For people.
+    pub error: Option<String>,
+}
+
+fn reason_of(kind: std::io::ErrorKind) -> Reason {
+    use std::io::ErrorKind as Kind;
+
+    match kind {
+        Kind::ConnectionRefused => Reason::Refused,
+        Kind::TimedOut => Reason::Timeout,
+        Kind::HostUnreachable
+        | Kind::NetworkUnreachable
+        | Kind::NetworkDown
+        | Kind::AddrNotAvailable => Reason::Unreachable,
+        _ => Reason::Error,
+    }
+}
+
+/// One connection to an address that was already checked, closed again at once.
+/// Nothing is sent. Dropping the future abandons the connect.
+pub(super) async fn attempt(address: SocketAddr, timeout: Duration) -> Attempt {
+    let started = Instant::now();
+    let failed = |reason, error: String, latency_ms| Attempt {
+        reason,
+        latency_ms,
+        error: Some(error),
+    };
+
+    match tokio::time::timeout(timeout, TcpStream::connect(address)).await {
+        Ok(Ok(stream)) => {
+            let latency_ms = Some(millis(started));
+            // On this computer, a connect to a port nobody listens on can be
+            // given that very port as its own and reach itself.
+            if stream.local_addr().ok() == Some(address) {
+                let error = std::io::ErrorKind::ConnectionRefused.to_string();
+                return failed(Reason::Refused, error, latency_ms);
+            }
+            Attempt {
+                reason: Reason::Open,
+                latency_ms,
+                error: None,
+            }
+        }
+        Ok(Err(e)) => {
+            let reason = reason_of(e.kind());
+            let latency_ms = (reason == Reason::Refused).then(|| millis(started));
+            failed(reason, e.kind().to_string(), latency_ms)
+        }
+        Err(_) => failed(Reason::Timeout, "timed out".to_string(), None),
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TcpResult {
     pub open: bool,
+    pub reason: Reason,
     pub latency_ms: Option<u64>,
+    /// The address connected to; `None` if none was tried.
+    pub address: Option<String>,
     pub error: Option<String>,
 }
 
@@ -264,14 +334,17 @@ pub async fn tcp(
     if port == 0 {
         return Err(AppError::invalid("Bad port."));
     }
-    let closed = |error: String| TcpResult {
-        open: false,
-        latency_ms: None,
-        error: Some(error),
-    };
     let addresses = match resolve(resolver, host, private, timeout).await {
         Ok(a) => a,
-        Err(e) => return Ok(closed(answer(e)?)),
+        Err(e) => {
+            return Ok(TcpResult {
+                open: false,
+                reason: Reason::Error,
+                latency_ms: None,
+                address: None,
+                error: Some(answer(e)?),
+            });
+        }
     };
 
     // The first address of each family, so a dead IPv6 route is not the verdict.
@@ -281,24 +354,29 @@ pub async fn tcp(
             tries.push(ip);
         }
     }
-    let mut error = String::from("no address");
+    let mut result = TcpResult {
+        open: false,
+        reason: Reason::Error,
+        latency_ms: None,
+        address: None,
+        error: Some("no address".to_string()),
+    };
 
     for ip in tries {
-        let started = Instant::now();
-        match tokio::time::timeout(timeout, TcpStream::connect(SocketAddr::new(ip, port))).await {
-            Ok(Ok(_)) => {
-                return Ok(TcpResult {
-                    open: true,
-                    latency_ms: Some(millis(started)),
-                    error: None,
-                });
-            }
-            Ok(Err(e)) => error = e.kind().to_string(),
-            Err(_) => error = "timed out".to_string(),
+        let found = attempt(SocketAddr::new(ip, port), timeout).await;
+        result = TcpResult {
+            open: found.reason == Reason::Open,
+            reason: found.reason,
+            latency_ms: found.latency_ms,
+            address: Some(ip.to_string()),
+            error: found.error,
+        };
+        if result.open {
+            break;
         }
     }
 
-    Ok(closed(error))
+    Ok(result)
 }
 
 // ------------------------------------------------------------------ HTTP

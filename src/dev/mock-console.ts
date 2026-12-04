@@ -124,6 +124,9 @@ export function consoleCommands(
         },
         console_run: (args) => {
             if (!installed) fail('not_found', 'twc is not installed.')
+            if (new TextEncoder().encode(String(args.line)).length > 4096) {
+                fail('invalid_request', 'That line is too long.')
+            }
             return run(String(args.line))
         },
         console_cancel: () => {

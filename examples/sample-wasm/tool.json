@@ -1,0 +1,15 @@
+{
+    "manifestVersion": 1,
+    "id": "sample-checksum",
+    "name": "Checksum (sample)",
+    "version": "1.0.0",
+    "summary": "A small sample tool with its logic in Rust compiled to WebAssembly: the CRC-32 of a text.",
+    "author": "TekWorks",
+    "minAppVersion": "0.2.0",
+    "entry": "ui/index.html",
+    "category": "system",
+    "permissions": [],
+    "data": { "declarationVersion": 1, "web": false, "types": [] },
+    "extensionPoints": [],
+    "addon": null
+}

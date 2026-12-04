@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::AppResult;
 
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 // `account` is '' for what belongs to the device rather than a member.
 const SCHEMA: &str = "
@@ -86,6 +86,11 @@ CREATE TABLE monitors (
 );
 ";
 
+/// Added in version 3: finding a tool's oldest records without sorting them.
+const SCHEMA_3: &str = "
+CREATE INDEX records_age ON records (tool_id, time);
+";
+
 fn prepare(path: &Path) -> Result<Connection, rusqlite::Error> {
     let db = Connection::open(path)?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -97,9 +102,13 @@ fn prepare(path: &Path) -> Result<Connection, rusqlite::Error> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
 
     if version < VERSION {
-        let first = if version == 0 { SCHEMA } else { "" };
+        let missing: String = [(1, SCHEMA), (2, SCHEMA_2), (3, SCHEMA_3)]
+            .iter()
+            .filter(|(added, _)| *added > version)
+            .map(|(_, sql)| *sql)
+            .collect();
         db.execute_batch(&format!(
-            "BEGIN; {first} {SCHEMA_2} PRAGMA user_version = {VERSION}; COMMIT;"
+            "BEGIN; {missing} PRAGMA user_version = {VERSION}; COMMIT;"
         ))?;
     }
 
@@ -160,4 +169,36 @@ pub(super) fn meta_set(db: &Connection, key: &str, value: &str) -> AppResult<()>
 pub(super) fn meta_delete(db: &Connection, key: &str) -> AppResult<()> {
     db.execute("DELETE FROM meta WHERE key = ?1", [key])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_database_gains_only_what_it_lacks() {
+        let dir = tempfile::tempdir().unwrap();
+        for (version, schema) in [
+            (0, String::new()),
+            (1, SCHEMA.to_string()),
+            (2, format!("{SCHEMA}{SCHEMA_2}")),
+        ] {
+            let path = dir.path().join(format!("{version}.db"));
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(&format!("{schema} PRAGMA user_version = {version};"))
+                .unwrap();
+            drop(db);
+
+            let db = open(&path).unwrap();
+            let found: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                     WHERE name IN ('records', 'monitors', 'records_age')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 3, "from {version}");
+        }
+    }
 }
