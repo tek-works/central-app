@@ -1,0 +1,18 @@
+{
+    "$schema": "../gen/schemas/desktop-schema.json",
+    "identifier": "default",
+    "description": "The main window: listen for events and drive its own title bar. Everything privileged goes through the app's own commands; no plugin does anything for the webview (the one notification permission only stops that plugin's start-up script erroring).",
+    "windows": ["main"],
+    "permissions": [
+        "core:event:allow-listen",
+        "core:event:allow-unlisten",
+        "core:window:allow-start-dragging",
+        "core:window:allow-start-resize-dragging",
+        "core:window:allow-minimize",
+        "core:window:allow-toggle-maximize",
+        "core:window:allow-internal-toggle-maximize",
+        "core:window:allow-is-maximized",
+        "core:window:allow-close",
+        "notification:allow-is-permission-granted"
+    ]
+}

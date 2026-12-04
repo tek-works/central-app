@@ -1,0 +1,105 @@
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+
+use tauri::{AppHandle, Emitter, Manager};
+
+use std::sync::Arc;
+
+use tekworks_core::api::ApiClient;
+use tekworks_core::data::Hub;
+use tekworks_core::logging::Audit;
+use tekworks_core::settings::SettingsStore;
+use tekworks_core::update_memory::{Launch, UpdateMemory};
+use tekworks_core::window::Geometry;
+
+pub struct AppState {
+    pub version: String,
+    pub data_dir: PathBuf,
+    pub api: Arc<ApiClient>,
+    /// Tool data, sync and notifications.
+    pub hub: Arc<Hub>,
+    /// Wakes the background cycle early.
+    pub wake: tokio::sync::Notify,
+    pub update_memory: UpdateMemory,
+    /// What this start is, as far as updates go.
+    pub launch: Launch,
+    pub settings: SettingsStore,
+    pub audit: Audit,
+    /// Whether a tray icon exists to hide into.
+    pub has_tray: AtomicBool,
+    pub geometry: Mutex<Option<Geometry>>,
+    /// A restored "maximised" waits for the first show: maximising a hidden
+    /// window shows it on some platforms.
+    pub maximize_on_show: AtomicBool,
+    #[cfg(desktop)]
+    pub updates: crate::commands::update::Updates,
+}
+
+impl AppState {
+    pub fn build(app: &AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
+        let version = app.package_info().version.to_string();
+        let data_dir = app.path().app_data_dir()?;
+        let config_dir = app.path().app_config_dir()?;
+
+        std::fs::create_dir_all(&data_dir)?;
+
+        let settings = SettingsStore::load(config_dir.join("settings.json"));
+        let audit = Audit::new(data_dir.join("logs/activity.log"), settings.get().logging);
+        let base = tekworks_core::base::api_base();
+        let api = Arc::new(ApiClient::new(base, &version, &data_dir)?);
+        let events = app.clone();
+        let hub = Arc::new(Hub::open(
+            &tekworks_core::data::database_path(&data_dir, base),
+            api.clone(),
+            move |event| crate::notify::deliver(&events, event),
+        )?);
+        let update_memory = UpdateMemory::load(data_dir.join("update.json"));
+        let launch = update_memory.launched(&version, now_ms());
+
+        Ok(Self {
+            version,
+            data_dir,
+            api,
+            hub,
+            wake: Default::default(),
+            update_memory,
+            launch,
+            settings,
+            audit,
+            has_tray: AtomicBool::new(false),
+            geometry: Mutex::new(None),
+            maximize_on_show: AtomicBool::new(false),
+            #[cfg(desktop)]
+            updates: Default::default(),
+        })
+    }
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// Run something that may change the session, and emit `auth-changed` if it did.
+pub async fn watching_auth<T>(
+    app: &AppHandle,
+    state: &AppState,
+    work: impl Future<Output = T>,
+) -> T {
+    let before = state.api.status();
+    let out = work.await;
+    let after = state.api.status();
+
+    if before.differs(&after) {
+        let _ = app.emit("auth-changed", after);
+        // Another member (or none): what is listed and sent changes with it.
+        let _ = app.emit("notifications-changed", ());
+        let _ = app.emit("data-changed", ());
+        state.wake.notify_one();
+    }
+
+    out
+}

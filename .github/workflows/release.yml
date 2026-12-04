@@ -1,0 +1,124 @@
+# Cut a release from a v* tag: signed bundles for Linux, Windows and macOS, the
+# updater manifests, and a GitHub release holding all of them. Getting the files
+# onto the server is a manual copy. See docs/releasing.md.
+#
+# Secrets: TAURI_SIGNING_PRIVATE_KEY (required), TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+# Variables: TEKWORKS_API_BASE (optional).
+name: release
+
+on:
+    push:
+        tags: ['v*']
+
+permissions:
+    contents: read
+
+env:
+    # Pinned: a new stable ships new clippy lints, which must not fail a tag.
+    RUST_TOOLCHAIN: '1.98'
+    TEKWORKS_API_BASE: ${{ vars.TEKWORKS_API_BASE }}
+
+jobs:
+    build:
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - { os: ubuntu-22.04, name: linux, args: '--bundles appimage,deb' }
+                    - { os: windows-latest, name: windows, args: '--bundles nsis' }
+                    - { os: macos-latest, name: macos, args: '--target universal-apple-darwin --bundles app,dmg' }
+        runs-on: ${{ matrix.os }}
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+
+            - name: Tag matches the version
+              shell: bash
+              run: node scripts/check-version.mjs --tag "$GITHUB_REF_NAME"
+
+            - uses: dtolnay/rust-toolchain@master
+              with:
+                  toolchain: ${{ env.RUST_TOOLCHAIN }}
+                  components: rustfmt, clippy
+                  targets: ${{ matrix.name == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: src-tauri
+
+            - name: Linux build dependencies
+              if: matrix.name == 'linux'
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends \
+                    libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+                    librsvg2-dev libxdo-dev libdbus-1-dev patchelf file
+
+            - run: npm ci
+
+            # The Rust tests need the built frontend to compile the shell.
+            - name: Check
+              if: matrix.name == 'linux'
+              run: |
+                  npm run check
+                  npm run build
+                  cd src-tauri
+                  cargo fmt --all --check
+                  cargo clippy --workspace --all-targets -- -D warnings
+                  cargo test --workspace
+
+            - name: Build and sign
+              shell: bash
+              env:
+                  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+                  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+              run: |
+                  if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+                      echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is not set (docs/releasing.md)."
+                      exit 1
+                  fi
+                  npx --no-install tauri build ${{ matrix.args }} \
+                      --config "$(node scripts/tauri-release-config.mjs)"
+
+            - name: Collect
+              shell: bash
+              run: node scripts/collect-bundles.mjs --target src-tauri/target --out out
+
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: ${{ matrix.name }}
+                  path: out/*
+                  if-no-files-found: error
+
+    publish:
+        needs: build
+        runs-on: ubuntu-22.04
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+
+            - uses: actions/download-artifact@v4
+              with:
+                  path: out
+                  merge-multiple: true
+
+            - name: Manifests
+              run: node scripts/updater-manifest.mjs --dir out --version "$GITHUB_REF_NAME"
+
+            - name: GitHub release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  flags=()
+                  case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+                  (cd out && sha256sum * > ../SHA256SUMS)
+                  gh release create "$GITHUB_REF_NAME" out/* SHA256SUMS \
+                      --verify-tag --generate-notes "${flags[@]}"

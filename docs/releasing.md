@@ -1,0 +1,119 @@
+# Releasing
+
+A release is a set of signed bundles plus one or two manifests, published to the
+server, which serves them at `/api/app/v1/updates/<file>`. Installed apps look
+there.
+
+| File | What |
+| --- | --- |
+| `TekWorks_<v>_amd64.AppImage` + `.sig` | Linux, any distribution |
+| `TekWorks_<v>_amd64.deb` + `.sig` | Debian and Ubuntu |
+| `TekWorks_<v>_x64-setup.exe` + `.sig` | Windows (NSIS) |
+| `TekWorks_<v>_universal.app.tar.gz` + `.sig` | macOS updates |
+| `TekWorks_<v>_universal.dmg` | macOS first install |
+| `latest.json` | stable channel (not written for pre-releases) |
+| `latest-beta.json` | beta channel (written for every release) |
+
+## The signing key
+
+The app installs an update only if it is signed by the private half of
+`src-tauri/updater.pub`, and only if the signature names the same version as the
+manifest (`requireSignedVersion`).
+
+- The private key is kept outside the repository by whoever releases. Protect it
+  as a secret that can run code on every installed copy.
+- Public key: `src-tauri/updater.pub`, committed and compiled into every build.
+
+**Back the private key up.** If it is lost, installed apps can never be updated
+again; they have to be reinstalled by hand.
+
+To use a password instead, generate a new pair *before the first release*
+(`npx tauri signer generate -w <key file>`), copy the `.pub`
+over `src-tauri/updater.pub`, and set `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+After a release has shipped, changing the key strands every installed copy
+unless an update signed with the old key carries the new public key first.
+
+## What installed apps do with a release
+
+With automatic installs off (the default) they show a notice and wait. With it
+on, they install and **restart by themselves** within about 6 hours of the
+manifest being published, so publish only what is ready to run unattended.
+
+- Each app tries a version automatically once. If a release is broken in a way
+  that stops it installing, publish a higher version; the same one is not
+  retried.
+- Linux AppImage and macOS: replaced in place, then restarted.
+- `.deb`/`.rpm`: the system asks for the administrator password. Nobody there to
+  answer, or a cancel, means that version waits for a manual install.
+- Windows: the NSIS installer runs at the restart (per-user, no prompt) and
+  starts the app again. An MSI would prompt; only NSIS is released.
+
+## Version
+
+Set the same version in `package.json`, `src-tauri/tauri.conf.json` and
+`src-tauri/Cargo.toml` (`[workspace.package]`), then run `cargo check` so
+`Cargo.lock` follows. `node scripts/check-version.mjs` verifies they agree.
+
+## From CI
+
+Once, in the GitHub repository settings: add the secret
+`TAURI_SIGNING_PRIVATE_KEY` (the contents of the key file) and, only for a key
+with a password, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Set the variable
+`TEKWORKS_API_BASE` only for a Central other than `https://central.tekworks.net`.
+
+Then push a tag matching the version:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+`.github/workflows/release.yml` builds Linux, Windows and macOS and creates a
+GitHub release with every file above. A tag with a hyphen (`v0.2.0-beta.1`) is
+a pre-release and writes only `latest-beta.json`.
+
+Download the assets into an empty directory and deploy them (below):
+
+```sh
+gh release download v0.1.0 --dir release-0.1.0
+```
+
+## Locally (Linux only)
+
+Needs the Tauri Linux packages, `patchelf`, `npm ci` and the key.
+
+```sh
+scripts/release-linux.sh --notes "What changed"
+```
+
+The result is in `src-tauri/target/app-releases/<version>/`. Its manifests list
+Linux only: copying them over a CI release of the same version removes Windows
+and macOS from the update channel.
+
+## Deploying
+
+Copy the bundles and `.sig` files first and the manifests **last**, so no app is
+ever pointed at a file that is not there yet. Keep older bundles until nothing
+could still be downloading them.
+
+A channel with no manifest answers 404, which the app reports as "no release
+published".
+
+## Build-time settings
+
+| Variable | Default |
+| --- | --- |
+| `TEKWORKS_API_BASE` | `https://central.tekworks.net` |
+| `TEKWORKS_UPDATER_ENDPOINT` | `<base>/api/app/v1/updates/<channel file>`; a trailing `latest.json` or `{{channel}}` follows the channel |
+| `TEKWORKS_UPDATER_PUBKEY` | `src-tauri/updater.pub` |
+
+An endpoint override changes where the app looks, not where the manifest's
+bundle URLs point; those come from `TEKWORKS_API_BASE` (or `--base` of
+`scripts/updater-manifest.mjs`).
+
+## Not set up
+
+- **Windows code signing**: SmartScreen shows "Unknown publisher".
+- **macOS signing and notarisation**: Gatekeeper blocks the downloaded app until
+  the user allows it in System Settings.
+
+Both are separate from the updater signature, which is always checked.

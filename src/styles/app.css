@@ -1,0 +1,134 @@
+@import 'tailwindcss';
+
+/*
+ * TekWorks tokens, taken from Central's globals.css: dark blue-slate ground,
+ * cyan primary off the wordmark, amber for status only. Every colour is named
+ * by role; the light theme below re-points the same names.
+ */
+@theme {
+    --color-*: initial;
+    --color-transparent: transparent;
+    --color-current: currentColor;
+    --color-white: #fff;
+    --color-black: #000;
+
+    --color-bg: #070a0f;
+    --color-bg-alt: #0a0f16;
+    --color-surface: #0f161f;
+    --color-surface-2: #151f2a;
+    --color-surface-3: #1c2836;
+    --color-border: #1f2c3a;
+    --color-border-strong: #2c3f52;
+
+    --color-fg: #e7eff6;
+    --color-fg-muted: #a3b6c7;
+    --color-fg-dim: #7b909f;
+
+    --color-brand: #22d3ee;
+    --color-brand-hover: #67e8f9;
+    /* Text on a filled brand surface. */
+    --color-on-brand: #041318;
+
+    --color-accent: #fbbf24;
+    --color-danger: #f87171;
+    --color-danger-strong: #dc2626;
+    --color-success: #4ade80;
+
+    --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+    --font-display: 'Space Grotesk Variable', ui-sans-serif, system-ui, sans-serif;
+    --font-wordmark: 'Chakra Petch', 'Space Grotesk Variable', ui-sans-serif, sans-serif;
+}
+
+:root {
+    color-scheme: dark;
+}
+
+:root[data-theme='light'] {
+    color-scheme: light;
+
+    --color-bg: #f3f6f9;
+    --color-bg-alt: #e9eef3;
+    --color-surface: #ffffff;
+    --color-surface-2: #eef3f7;
+    --color-surface-3: #e0e8ef;
+    --color-border: #d5dfe8;
+    --color-border-strong: #b6c6d4;
+
+    --color-fg: #0e1a26;
+    --color-fg-muted: #3d5366;
+    --color-fg-dim: #5a6e7e;
+
+    --color-brand: #0e7490;
+    --color-brand-hover: #155e75;
+    --color-on-brand: #ffffff;
+
+    --color-accent: #92520a;
+    --color-danger: #b91c1c;
+    --color-danger-strong: #b91c1c;
+    --color-success: #15733a;
+}
+
+@layer base {
+    html,
+    body,
+    #root {
+        height: 100%;
+        overflow: hidden;
+    }
+
+    body {
+        @apply bg-bg font-sans text-fg antialiased select-none;
+        font-size: 0.8125rem;
+        line-height: 1.45;
+        cursor: default;
+    }
+
+    h1,
+    h2,
+    h3 {
+        @apply font-display font-semibold tracking-tight;
+    }
+
+    :focus-visible {
+        @apply outline-2 outline-offset-1 outline-brand;
+    }
+
+    ::selection {
+        @apply bg-brand/30;
+    }
+
+    ::-webkit-scrollbar {
+        width: 0.5rem;
+        height: 0.5rem;
+    }
+
+    ::-webkit-scrollbar-thumb {
+        @apply rounded-full bg-surface-3;
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+        @apply bg-border-strong;
+    }
+
+    :root[data-reduce-motion='true'] *,
+    :root[data-reduce-motion='true'] *::before,
+    :root[data-reduce-motion='true'] *::after {
+        animation: none !important;
+        transition: none !important;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+            animation: none !important;
+            transition: none !important;
+        }
+    }
+}
+
+/* Text a user may want to copy. */
+@utility selectable {
+    user-select: text;
+    cursor: auto;
+}

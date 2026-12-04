@@ -1,0 +1,56 @@
+# The Tauri shell. Everything that is not "being a window" lives in `core/`,
+# which has no Tauri dependency and builds and tests without GTK/WebKit.
+[workspace]
+resolver = "3"
+members = ["core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+[package]
+name = "tekworks"
+description = "TekWorks desktop app"
+authors = ["TekWorks"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# The `_lib` suffix keeps the lib name distinct from the bin name, which
+# otherwise collides on Windows (rust-lang/cargo#8519).
+name = "tekworks_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tekworks-core = { path = "core", features = ["os-keyring"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-opener = "2"
+tokio = { version = "1", features = ["sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tauri-plugin-notification = "2.8"
+
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+tauri-plugin-autostart = "2"
+tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+tauri-plugin-updater = "2"
+
+# No `panic = "abort"`: the tray library panics when libayatana-appindicator is
+# missing, and `tray.rs` catches that so the app still runs without a tray.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

@@ -1,0 +1,197 @@
+# TekWorks app contract
+
+The one document the server, the Rust shell (`src-tauri/`) and the React UI (`src/`) agree on. Change it first, then the code.
+
+## Product
+
+| Thing | Value |
+| --- | --- |
+| Product name | `TekWorks` |
+| Bundle identifier | `net.tekworks.desktop` (also the credential store service name) |
+| Binary / npm name | `tekworks` / `tekworks-app` |
+| Deep-link scheme | `tekworks://` (a wake-up only; nothing is read from the URL but the fact it arrived) |
+| Version | `0.1.0` in `package.json`, `tauri.conf.json`, `Cargo.toml` |
+| Platforms | Linux, Windows, macOS now. Keep mobile buildable where it costs nothing (`#[cfg(desktop)]` on desktop-only parts). |
+| Central base URL | Default `https://central.tekworks.net`. Build-time `TEKWORKS_API_BASE` overrides; debug builds also read it at run time. Never a setting, never a webview argument. `http://` is accepted only in debug builds or for loopback. |
+
+## Rule
+
+Credentials and the filesystem live in Rust. The webview gets data. No `fetch` in the frontend, no command returns a token, and no command takes a URL or a path.
+
+## HTTP API (served by Central, prefix `/api/app/v1`)
+
+JSON, camelCase. Success is the object itself with a 2xx status. Failure is `{ "error": { "code": string, "message": string } }` with a 4xx/5xx status. The sync and notification routes are in [sync-contract.md](sync-contract.md). Codes: `invalid_request`, `unauthorized`, `forbidden`, `not_found`, `rate_limited`, `authorization_pending`, `slow_down`, `access_denied`, `expired_token`, `server_error`. All timestamps ISO-8601 strings. All responses `Cache-Control: no-store`.
+
+Sign-in is the OAuth 2.0 device authorization grant (RFC 8628) with PKCE S256.
+
+`Client` = `{ name: string (1..64), platform: "linux"|"windows"|"macos"|"android"|"ios"|"unknown", version: string (1..32) }`
+
+| Method, path | Auth | Body | 200 response |
+| --- | --- | --- | --- |
+| `POST /auth/device` | none | `{ codeChallenge, client: Client }` | `{ deviceCode, userCode: "XXXX-XXXX", verificationUri, verificationUriComplete, expiresIn: seconds, interval: seconds }` |
+| `POST /auth/token` | none | `{ deviceCode, codeVerifier }` | `TokenResponse`; until approved, 400 `authorization_pending` / `slow_down`; 400 `access_denied` / `expired_token` are final |
+| `POST /auth/refresh` | none | `{ refreshToken, client?: Client }` | `TokenResponse`; refresh tokens rotate, reuse revokes the family; any refusal is 401 `unauthorized` |
+| `POST /auth/revoke` | none | `{ refreshToken }` | `{ ok: true }` (also for unknown tokens) |
+| `GET /me` | bearer | | `Me` |
+| `GET /services` | bearer | `?cursor=` | `HoldingPage` of kind SERVICE |
+| `GET /licenses` | bearer | `?cursor=` | `HoldingPage` of kind LICENSE |
+
+`TokenResponse` = `{ accessToken, refreshToken, expiresIn: seconds, user: User }`
+
+`User` = `{ id: string, name: string|null, username: string|null, email: string|null, avatar: string|null (absolute https URL, or absolute URL on Central's origin), role: "ADMIN"|"STAFF"|"CONTRIBUTOR"|"SALES"|"USER" }`.
+
+`Me` = `{ user: User, balanceCents: integer }`
+
+`HoldingPage` = `{ items: Holding[], nextCursor: string|null }`
+
+`Holding` =
+```
+{ id, createdAt, moduleName, productName, planName, granted: boolean,
+  status: "active"|"permanent"|"grace"|"expired"|"disabled",
+  paidThrough: string|null, termUnit: "MONTH"|"YEAR"|null, termCount: integer|null,
+  autoRenew: boolean, renewalPriceCents: integer|null, tier: string|null, seats: integer|null,
+  keyHint: string|null, lastRenewalError: string|null,
+  activations: [{ id, hostname, clientVersion, createdAt, lastSeenAt, revoked: boolean }] }
+```
+No key hashes, secrets, machine ids, IPs or admin-only reasons.
+
+Browser side: `verificationUri` is `<PUBLIC_URL>/app/authorize`, `verificationUriComplete` adds `?code=XXXX-XXXX`. The page requires a signed-in member (signing in returns them to it), shows the device name, platform, version and request IP, and has Approve and Deny. It never approves on load.
+
+## IPC (webview to Rust)
+
+Every command is invoked by this name with these camelCase argument names. Errors reject with `{ code: string, message: string }`.
+
+| Command | Args | Returns |
+| --- | --- | --- |
+| `app_info` | | `{ version, platform: "linux"\|"windows"\|"macos"\|"android"\|"ios", arch, apiBase, debug: boolean, updateBehaviour: "inPlace"\|"password"\|"onRestart" }` (`password`: a .deb or .rpm install asks for the administrator password; `onRestart`: Windows) |
+| `auth_status` | | `AuthStatus` = `{ signedIn: boolean, pending: PendingLogin\|null, user: User\|null }` (no network) |
+| `auth_login_start` | | `PendingLogin` = `{ userCode, verificationUri, verificationUriComplete, expiresIn, interval }`; Rust also opens the system browser |
+| `auth_login_poll` | | `{ status: "pending"\|"slowDown"\|"complete"\|"denied"\|"expired", user: User\|null }` |
+| `auth_login_cancel` | | `null` |
+| `auth_open_verification` | | `null` (reopens the browser for the pending login) |
+| `auth_logout` | | `null` |
+| `account_me` | | `Me` |
+| `account_services` | `{ cursor: string\|null }` | `HoldingPage` |
+| `account_licenses` | `{ cursor: string\|null }` | `HoldingPage` |
+| `open_site` | `{ page: SitePage }` | `null`. `SitePage` = `"home"\|"account"\|"billing"\|"services"\|"licenses"\|"store"\|"support"`; Rust maps it to a path on the base URL |
+| `settings_get` | | `Settings` |
+| `settings_patch` | `{ patch: Partial<Settings> }` | `Settings` |
+| `settings_reset` | | `Settings` |
+| `autostart_get` | | `boolean` |
+| `autostart_set` | `{ enabled: boolean }` | `boolean` |
+| `update_check` | | `UpdateStatus` = `{ currentVersion, available: boolean, version: string\|null, notes: string\|null, date: string\|null, canInstall: boolean, reason: string\|null, dismissed: boolean, auto: "none"\|"installing"\|"blocked" }`. With `autoInstallUpdates` on, a check that finds a version also starts installing it (see Updates). |
+| `update_dismiss` | `{ version }` | `null`; the notice for that version stays closed, across restarts |
+| `update_install` | | `null` when installed; restart is still needed |
+| `app_restart` | | `null` |
+| `logs_read` | `{ limit: integer }` | `[{ time, level: "info"\|"warn"\|"error"\|"security", message }]`, newest first |
+| `logs_clear` | | `null` |
+
+`Settings` (all fields always present):
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `theme` | `"dark"\|"light"\|"system"` | `"dark"` | |
+| `uiScale` | number 0.8..1.5 | 1 | |
+| `reduceMotion` | boolean | false | |
+| `closeToTray` | boolean | false | background opt-in: close button hides to the tray |
+| `startMinimized` | boolean | false | background opt-in: start hidden in the tray (or minimised if there is no tray) |
+| `rememberWindow` | boolean | true | restore size, position, maximised |
+| `nativeDecorations` | boolean | false | OS window frame instead of the app's title bar; applies immediately |
+| `alwaysOnTop` | boolean | false | applies immediately |
+| `sidebarCollapsed` | boolean | false | |
+| `autoCheckUpdates` | boolean | true | check on launch and every 6h |
+| `autoInstallUpdates` | boolean | false | download, install **and restart** without asking (see Updates) |
+| `updateChannel` | `"stable"\|"beta"` | `"stable"` | |
+| `logging` | boolean | true | security-level entries are written even when off |
+
+Autostart is not in `Settings`; the OS is the source of truth (`autostart_get`).
+
+### Running in the background
+
+Opt-in, and off by default: `closeToTray`, `startMinimized` and start at login (autostart). Settings, General groups them under **Background** and says that local alerts only run while the app is running. Nothing turns any of them on by itself; a tool that would benefit may only offer it with an explicit button.
+
+- A tray icon exists only while `closeToTray` or `startMinimized` is on, and is added or removed as the settings change.
+- A hidden window can always be brought back: by the tray, by launching the app again, by a `tekworks://` link or by clicking one of its notifications (where the system reports clicks). Without a working tray, closing quits and "start minimised" minimises. Removing the tray shows a hidden window first.
+
+### Tool data, sync consent and notifications
+
+All data is local (SQLite, one namespace per tool) unless the member turns on web sync for a tool and data type. Tools write through the Rust storage only; no command writes tool data from the webview. Local alerts work with sync off and signed out. Muting a tool stops its OS pop-ups and leaves it out of the unread count; the entries are still listed, and web alert delivery is governed by consent, not by muting.
+
+`Notification` = `{ id: "local:…"\|"web:…", source: "local"\|"web", createdAt, category, severity: "info"\|"warning"\|"critical", title, body, toolId: string\|null, toolName: string\|null, canOpen: boolean, read: boolean, muted: boolean }`. A website notification's `path` is never given to the webview: `canOpen` says Rust accepted it.
+
+`NotificationList` = `{ items: Notification[] (newest first, at most 200), unread: integer }`. Website entries are those of the signed-in member only.
+
+`Overview` =
+```
+{ deviceId, deviceName, accountId: string|null, web: "unknown"|"available"|"unavailable",
+  serverRetentionDays: integer|null, webMuted: boolean,
+  tools: [{ id, name, description, installed: boolean, sample: boolean, muted: boolean,
+    dataTypes: [{ id, name, description, syncable: boolean, localCount: integer|null }],
+    recordCount, oldestAt: string|null, retentionDays: integer, webSupport: boolean,
+    sync: { status: "unsupported"|"off"|"on"|"needsConsent", enabled: string[], consentedAt: string|null,
+      reason: string|null, queued: integer, heartbeat: "none"|"on"|"paused",
+      webRecordCount: integer|null, hasWebCopy: boolean, pendingOff: boolean },
+    coverage: { since: string|null, gaps: [{ from, to }] } }] }
+```
+`coverage` is the last 24 hours: the stretches in which the tool was not watching (app or machine off), which are not to be shown as healthy.
+
+`ConsentPrompt` = `{ toolId, toolName, declarationVersion, accountId, deviceName, dataTypes: [{ id, name, description }], retentionDays, heartbeatSec: integer|null }`
+
+| Command | Args | Returns |
+| --- | --- | --- |
+| `data_overview` | | `Overview` (no network) |
+| `data_set_retention` | `{ toolId, days: 1..3650 }` (default 30) | `Overview` |
+| `data_delete_local` | `{ toolId }` | `Overview`; records, history, unsent queue and alerts of the tool on this computer |
+| `data_delete_web` | `{ toolId }` | `Overview`; `DELETE /sync/{toolId}`, ends consent |
+| `sync_refresh` | | `Overview` after asking the server |
+| `sync_consent_prompt` | `{ toolId }` | `ConsentPrompt`; rejects with `unavailable` when the server has no sync routes |
+| `sync_consent_accept` | `{ toolId, declarationVersion, accountId, enabled: string[] (1+) }` | `Overview`. Only from the consent prompt's own button. |
+| `sync_turn_off` | `{ toolId, dataType: string\|null }` (null: the whole tool) | `Overview` |
+| `sync_resume_heartbeat` | `{ toolId }` | `Overview` |
+| `notifications_list` | | `NotificationList` (no network) |
+| `notifications_refresh` | | `NotificationList` after fetching the website's |
+| `notifications_mark_read` | `{ ids: string[]\|null }` (null: all) | `NotificationList` |
+| `notifications_open` | `{ id }` | `null`; opens the stored page in the system browser |
+| `notifications_set_muted` | `{ toolId: string\|null, muted }` (null: website notifications) | `Overview` |
+| `dev_sample_run` | `{ toolId, alert: boolean }` | `null`. **Debug builds only**, with the sample tools. |
+
+Added error codes: `unavailable`, `consent_required`, `install_failed`.
+
+Client rules (on top of [sync-contract.md](sync-contract.md)):
+
+- A record or alert is queued only if consent is on for its data type and the signed-in member at the moment it is written. Nothing from before consent, or from while signed out, is sent. The queue is persistent, at most 20 000 entries per member and tool.
+- Every sync request is made with a token the server issued to the account the data was queued under.
+- Retries back off from 30 s to 1 h; a `rate_limited` reply (rate or daily limit) keeps the data, whatever its status. `consent_required` stops the tool, drops its queue and asks again. A 404 means "not available": quiet, retried hourly, the queue kept.
+- The app only ever reduces consent from what the server says; before sending after a start or sign-in it asks `GET /sync`. A reduction is sent as the intersection of what both sides have on.
+- Signing out on purpose first calls `POST /sync/heartbeat/stop` for monitored tools (best effort, 8 s; never a `PUT`), then drops that member's queue and website notifications; consent is kept. The alarm is re-armed only by the member (`sync_resume_heartbeat`), since a `PUT` is only sent on an explicit action.
+- Website notifications are fetched every 2 minutes while signed in. The first fetch after signing in raises no pop-ups.
+
+### The tool registry
+
+`tekworks_core::data::Hub::register(Declaration)` is the interface the installable tool system feeds; `Hub::tool(id)` returns the tool's namespaced store (`put`, `records`, `alive`, `gaps`, `alert`). A `Declaration` is `{ id, name, description, declarationVersion, dataTypes: [{ id, name, description, syncable }], webAlerts, heartbeatSec, sample }`. A tool with no syncable type and `webAlerts: false` has no web support. Tool ids follow the sync contract (`heartbeat` is reserved) and names and descriptions have no control characters. A declaration that differs from what was consented to stops sync until the member is asked again. A tool being removed should be turned off (`Hub::turn_off`) before `unregister`, or the website will report it silent.
+
+Events (Rust to webview): `notifications-changed` and `data-changed` (no payload), `update-progress` (`{ version, percent: 0..100\|null }`), `update-auto` (`{ version, stage: "installing"\|"failed"\|"idle", message: string\|null }`), `auth-changed` (payload `AuthStatus`), `deep-link` (no payload; the UI polls login if one is pending), `settings-changed` (payload `Settings`), `navigate` (payload: a route path string, from the tray menu, one of `/`, `/account/settings`; a clicked notification sends `/notifications`), `check-updates` (no payload; the tray's "Check for updates": the UI opens Settings, Updates and calls `update_check`, whatever `autoCheckUpdates` says).
+
+## Updates
+
+Tauri updater, signature-checked against the public key compiled in from `src-tauri/updater.pub` (or build-time `TEKWORKS_UPDATER_PUBKEY`). Endpoint: build-time `TEKWORKS_UPDATER_ENDPOINT`, default `<base>/api/app/v1/updates/<channel file>` where the file is `latest.json` (stable) or `latest-beta.json` (beta). The endpoint and key are not settings. With no key, `canInstall` is false and `reason` says so. A 404 from the endpoint means "no release published", reported as not available, not an error.
+
+The server serves `GET /api/app/v1/updates/<file>` (no auth): the two manifests and the bundle files next to them. Manifests are sent `no-store`. The manifest's bundle URLs point back at this route.
+
+### Installing
+
+Automatic installs are off by default; checking (`autoCheckUpdates`) is on.
+
+**Off:** a notice at the top offers **Install** and a close button. Install shows progress, then "restart to finish" with a Restart button; the app never restarts by itself. Closing hides the notice for that version only; Settings, Updates still offers it. A build that cannot install says why and offers no Install button. On Windows, Install downloads and verifies, and the installer runs at the restart.
+
+**On** (opted in): any check that finds a version (and, while `autoCheckUpdates` is on, one made by Rust shortly after launch and every 6 hours) downloads, installs and restarts without asking, whether the window is open, minimised or hidden, and whatever notices were closed. Before restarting, what is being sent finishes and the database is flushed. The app returns in the same visibility (hidden only if the background is still opted in) and lists "Updated to X". A version whose install was started is not tried again automatically unless the app comes up as it (or newer): a cancelled password prompt, a failed or ineffective install cannot loop. A failed download is retried at the next check.
+
+## UI layout
+
+Left sidebar. Top: **Tools** (the TekWorks services and tools, none built yet, so a registry with an empty state; adding a tool is one entry in `src/tools/registry.ts`) plus Home. Bottom, pinned: a section headed **Account** holding Services, Licenses, Profile, Settings, and the sign-in/out control. Under Home, **Notifications** with the unread count. Settings has sections for notifications (mutes) and for data and sync. Routes: `/`, `/notifications`, `/tools/:id`, `/account/services`, `/account/licenses`, `/account/profile`, `/account/settings`.
+
+Services, Licenses and Profile need a session and show a sign-in prompt without one. Home and Settings work signed out.
+
+`signedIn` with `user: null` means a stored session whose profile is not cached. The UI then calls `account_me` until it succeeds (at once, every 10s, and on request), showing an offline state with Retry and Sign out meanwhile, never an endless spinner. Success emits `auth-changed`.
+
+Frameless window with the app's own title bar by default (`data-tauri-drag-region`), unless `nativeDecorations`.
