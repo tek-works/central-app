@@ -27,7 +27,7 @@ const WORDS: Record<string, [string, string]> = {
     notifications: ['Alert you', 'Raise notifications on this computer.'],
     monitors: [
         'Run checks in the background',
-        'Run scheduled checks while TekWorks is running.',
+        'Run scheduled checks while TekWorks Central is running.',
     ],
     'files.save': ['Offer files to save', 'Ask you where to save a file it made.'],
 }

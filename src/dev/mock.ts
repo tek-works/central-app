@@ -306,7 +306,7 @@ const NOTIFICATIONS: Notification[] = [
     note('local:4', {
         severity: 'info',
         title: 'Updated to 0.1.0',
-        body: 'TekWorks is now running the new version.',
+        body: 'TekWorks Central is now running the new version.',
         toolId: null,
         toolName: null,
         createdAt: at(-2),
