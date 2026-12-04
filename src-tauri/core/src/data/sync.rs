@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{AppError, AppResult};
+use crate::models::NotificationPage;
 
 use super::*;
 
@@ -123,24 +124,6 @@ struct Source {
 struct SyncState {
     sources: Vec<Source>,
     retention_days: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WebItem {
-    id: String,
-    created_at: String,
-    category: String,
-    severity: String,
-    title: String,
-    body: String,
-    path: Option<String>,
-    read_at: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct WebPage {
-    items: Vec<WebItem>,
 }
 
 fn cut(text: &str, max: usize) -> String {
@@ -930,7 +913,7 @@ impl Hub {
             tracing::warn!("could not mark notifications read: {e}");
         }
 
-        let page: WebPage = match self
+        let page: NotificationPage = match self
             .call(account, Method::GET, "/notifications", &[], None)
             .await?
         {

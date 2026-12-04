@@ -5,6 +5,7 @@ pub mod account;
 pub mod app;
 pub mod auth;
 pub mod autostart;
+pub mod console;
 pub mod data;
 pub mod discover;
 pub mod logs;

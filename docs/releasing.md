@@ -24,6 +24,11 @@ manifest (`requireSignedVersion`).
   as a secret that can run code on every installed copy.
 - Public key: `src-tauri/updater.pub`, committed and compiled into every build.
 
+The same key signs the releases of `twc`, the command line client
+(`tek-works/central-cli`), which the app's Console installs. The app tells the
+two apart by the file name in the signature's signed comment. Whoever holds the
+key can run code on every copy of both.
+
 **Back the private key up.** If it is lost, installed apps can never be updated
 again; they have to be reinstalled by hand.
 

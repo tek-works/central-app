@@ -51,6 +51,7 @@ impl From<std::io::Error> for AppError {
     }
 }
 
+#[cfg(feature = "app")]
 impl From<rusqlite::Error> for AppError {
     fn from(e: rusqlite::Error) -> Self {
         Self::internal(format!("database: {e}"))

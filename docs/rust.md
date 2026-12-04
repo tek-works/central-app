@@ -6,7 +6,7 @@ The contract is `docs/contract.md`; this is how it is built.
 
 | Path | What |
 | --- | --- |
-| `src-tauri/core` (`tekworks-core`) | API client, auth, secure store, settings, updater resolution and memory, activity log, crash log, window geometry; `data/`: tool storage, consent, sync queue, notifications; `tools/`: catalogue, packages, install and approval, host functions, address checks, monitors. No Tauri. |
+| `src-tauri/core` (`tekworks-core`) | No Tauri. Shared with the command line client (`default-features = false`): API client, auth, secure store, base URL, wire types, catalogue requests. App only (feature `app`, on by default): settings, updater resolution and memory, activity log, crash log, window geometry; `data/`: tool storage, consent, sync queue, notifications; `tools/`: packages, install and approval, host functions, address checks, monitors; `console.rs`: installing and running `twc`. |
 | `src-tauri/src` | The shell: IPC commands, tray, window, deep link, plugins. |
 | `src-tauri/capabilities` | What the main window may call: listening for events, its title bar's window actions and the app's own commands, each named (the list is in `build.rs`). A new command goes in both. |
 
@@ -21,6 +21,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p tekworks-core                       # no GTK/WebKit needed
+cargo clippy -p tekworks-core --no-default-features -- -D warnings   # what twc builds
 ```
 
 Compiling the shell needs `dist/`, so run `npm run build` once first.
@@ -42,6 +43,7 @@ Linux paths; the platform equivalents elsewhere.
 | Window geometry | `…/net.tekworks.desktop/window.json` |
 | Tool data, consent, sync queue, notifications, deviceId | `…/net.tekworks.desktop/data.db` (SQLite, mode 600, **not encrypted**) |
 | Installed tools and `installed.json` | `…/net.tekworks.desktop/tools/` |
+| `twc` and its version | `…/net.tekworks.desktop/console/` |
 | Update memory (closed notice, attempted version, restart state) | `…/net.tekworks.desktop/update.json` |
 | Activity log | `…/net.tekworks.desktop/logs/activity.log` (1 MiB, one rotation) |
 | Crash log | `…/net.tekworks.desktop/crash.log` |

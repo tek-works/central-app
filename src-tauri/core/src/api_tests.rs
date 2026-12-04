@@ -317,3 +317,107 @@ async fn polls_are_spaced_apart() {
     b.unwrap();
     assert!(started.elapsed() >= Duration::from_millis(300));
 }
+
+// ------------------------------------------------------- Several processes
+
+/// As `twc` runs: each process is its own client on one data directory.
+fn process(base: &str, dir: &Path) -> ApiClient {
+    ApiClient::for_identity(Identity::CLI, base, "0.1.0", dir).unwrap()
+}
+
+fn cli_store(base: &str, dir: &Path) -> SecureStore {
+    SecureStore::slot(Identity::CLI.service, Slot::Refresh, dir, base)
+}
+
+fn empty_page() -> Value {
+    json!({ "items": [], "nextCursor": null })
+}
+
+#[tokio::test]
+async fn a_second_process_reuses_the_access_token() {
+    let (base, seen) = server(vec![
+        (200, tokens(1)),
+        (200, empty_page()),
+        (200, empty_page()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    cli_store(&base, dir.path()).save("r0").unwrap();
+
+    process(&base, dir.path()).services(None).await.unwrap();
+    process(&base, dir.path()).services(None).await.unwrap();
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].body["client"]["version"], "0.1.0");
+    assert!(
+        seen[0].body["client"]["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("twc on ")
+    );
+    assert_eq!(seen.len(), 3, "one refresh between them");
+    assert_eq!(seen[2].bearer.as_deref(), Some("a1"));
+}
+
+#[tokio::test]
+async fn a_stale_process_never_presents_a_rotated_token() {
+    let (base, seen) = server(vec![
+        (200, tokens(1)),
+        (200, empty_page()),
+        // The second process: its cached view is older than the rotation.
+        (200, empty_page()),
+        (401, error("unauthorized")),
+        (200, tokens(2)),
+        (200, empty_page()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    cli_store(&base, dir.path()).save("r0").unwrap();
+
+    // Both start with r0 and no access token.
+    let first = process(&base, dir.path());
+    let second = process(&base, dir.path());
+
+    first.services(None).await.unwrap();
+    second.services(None).await.unwrap();
+    // Refused later: it refreshes with what the first one stored.
+    second.services(None).await.unwrap();
+
+    let seen = seen.lock().unwrap();
+    let presented: Vec<_> = seen
+        .iter()
+        .filter(|s| s.line.ends_with("/auth/refresh"))
+        .map(|s| s.body["refreshToken"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(presented, ["r0", "r1"]);
+}
+
+#[tokio::test]
+async fn signing_out_in_one_process_signs_out_the_others() {
+    let (base, seen) = server(vec![(200, json!({ "ok": true }))]).await;
+    let dir = tempfile::tempdir().unwrap();
+    cli_store(&base, dir.path()).save("r0").unwrap();
+    let other = process(&base, dir.path());
+
+    process(&base, dir.path()).logout().await;
+
+    assert_eq!(other.me().await.unwrap_err().code, "unauthorized");
+    assert!(!other.status().signed_in);
+    // Only the revoke: the revoked token was not sent for a refresh.
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn processes_wait_for_each_other() {
+    let (base, _) = server(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let first = process(&base, dir.path());
+    let second = process(&base, dir.path());
+
+    let held = first.lock_session().await.unwrap();
+    let waiting = tokio::time::timeout(Duration::from_millis(100), second.lock_session()).await;
+    assert!(waiting.is_err());
+
+    drop(held);
+    second.lock_session().await.unwrap();
+}

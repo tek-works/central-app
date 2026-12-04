@@ -385,3 +385,25 @@ export type InstalledTool = z.infer<typeof installedToolSchema>
 export type InstallPlan = z.infer<typeof installPlanSchema>
 export type ToolSession = z.infer<typeof toolSessionSchema>
 export type ToolEvent = z.infer<typeof toolEventSchema>
+
+export const consoleStatusSchema = z.object({
+    supported: z.boolean(),
+    installed: z.boolean(),
+    version: z.string().nullable(),
+})
+
+export const consoleResultSchema = z.object({
+    exitCode: z.number().int().nullable(),
+    cancelled: z.boolean(),
+    timedOut: z.boolean(),
+    truncated: z.boolean(),
+})
+
+export const consoleOutputSchema = z.object({
+    stream: z.enum(['stdout', 'stderr']),
+    text: z.string(),
+})
+
+export type ConsoleStatus = z.infer<typeof consoleStatusSchema>
+export type ConsoleResult = z.infer<typeof consoleResultSchema>
+export type ConsoleOutput = z.infer<typeof consoleOutputSchema>

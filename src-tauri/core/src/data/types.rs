@@ -68,14 +68,7 @@ pub struct Snapshot {
     pub heartbeat_sec: Option<u32>,
 }
 
-/// `^[a-z0-9][a-z0-9-]{1,47}$`
-pub fn valid_id(id: &str) -> bool {
-    (2..=48).contains(&id.len())
-        && !id.starts_with('-')
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
+pub use crate::catalogue::valid_id;
 
 fn within(text: &str, max: usize) -> bool {
     !text.trim().is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control)

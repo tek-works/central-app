@@ -10,6 +10,7 @@ import {
     PanelLeftOpen,
     Server,
     Settings,
+    SquareTerminal,
 } from 'lucide-react'
 import { Link } from 'react-router'
 
@@ -85,6 +86,12 @@ export function Sidebar() {
             <div
                 className={`flex shrink-0 flex-col gap-0.5 ${collapsed ? 'items-stretch' : 'border-t border-border pt-1'}`}
             >
+                <Item
+                    to="/console"
+                    icon={SquareTerminal}
+                    label="Console"
+                    collapsed={collapsed}
+                />
                 <Heading collapsed={collapsed}>Account</Heading>
                 <Item
                     to="/account/services"

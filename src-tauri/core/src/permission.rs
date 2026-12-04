@@ -1,0 +1,74 @@
+//! What a tool may ask to do, and the words a member is shown for it.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Permission {
+    #[serde(rename = "net.dns")]
+    NetDns,
+    #[serde(rename = "net.tcp")]
+    NetTcp,
+    #[serde(rename = "net.http")]
+    NetHttp,
+    #[serde(rename = "net.private")]
+    NetPrivate,
+    #[serde(rename = "notifications")]
+    Notifications,
+    #[serde(rename = "monitors")]
+    Monitors,
+    #[serde(rename = "files.save")]
+    FilesSave,
+}
+
+/// A permission with the words the member is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PermissionInfo {
+    pub id: Permission,
+    pub title: &'static str,
+    pub description: &'static str,
+}
+
+impl Permission {
+    pub fn info(self) -> PermissionInfo {
+        let (title, description) = match self {
+            Self::NetDns => ("Look up names", "Resolve host names to addresses."),
+            Self::NetTcp => (
+                "Connect to servers",
+                "Open TCP connections to addresses on the internet.",
+            ),
+            Self::NetHttp => (
+                "Make web requests",
+                "Send HTTP and HTTPS requests to addresses on the internet.",
+            ),
+            Self::NetPrivate => (
+                "Reach your local network",
+                "Lets its network permissions also reach this computer and devices on your \
+                 local network.",
+            ),
+            Self::Notifications => ("Raise alerts", "Show alerts on this computer."),
+            Self::Monitors => (
+                "Run scheduled checks",
+                "Check targets on a schedule while TekWorks Central is running, even with the tool \
+                 closed, and alert you when one stops or resumes answering.",
+            ),
+            Self::FilesSave => (
+                "Save files",
+                "Offer a file for you to save. You choose where in a system dialog.",
+            ),
+        };
+
+        PermissionInfo {
+            id: self,
+            title,
+            description,
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        serde_json::from_value(serde_json::Value::String(id.to_string())).ok()
+    }
+}
+
+pub fn describe<'a>(permissions: impl IntoIterator<Item = &'a Permission>) -> Vec<PermissionInfo> {
+    permissions.into_iter().map(|p| p.info()).collect()
+}

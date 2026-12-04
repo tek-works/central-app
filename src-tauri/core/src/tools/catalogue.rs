@@ -4,80 +4,14 @@
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::manifest::{Permission, PermissionInfo, valid_tool_id};
+use super::manifest::{Permission, PermissionInfo};
 use crate::api::ApiClient;
+pub use crate::catalogue::Access;
+pub(super) use crate::catalogue::{List, Summary, Version, tool, tools};
+use crate::catalogue::{check_cursor, check_tool_id};
 use crate::error::{AppError, AppResult};
 
-const MAX_CURSOR: usize = 512;
-const MAX_QUERY: usize = 100;
-
 // ------------------------------------------------------------------ From the server
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Access {
-    #[default]
-    Free,
-    Premium,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Version {
-    pub version: String,
-    pub min_app_version: String,
-    #[serde(default)]
-    pub permissions: Vec<String>,
-    #[serde(default)]
-    pub size: u64,
-    #[serde(default)]
-    pub sha256: String,
-    #[serde(default)]
-    pub signature: String,
-    #[serde(default)]
-    pub released_at: String,
-    #[serde(default)]
-    pub notes: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Summary {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub author: String,
-    pub access: Access,
-    #[serde(default)]
-    pub entitled: bool,
-    #[serde(default)]
-    pub addon_for: Option<String>,
-    #[serde(default)]
-    pub icon_url: Option<String>,
-    #[serde(default)]
-    pub repo_url: Option<String>,
-    pub latest: Version,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(super) struct Detail {
-    #[serde(flatten)]
-    pub summary: Summary,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub versions: Vec<Version>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct List<T> {
-    items: Vec<T>,
-    #[serde(default)]
-    next_cursor: Option<String>,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -264,19 +198,6 @@ fn article_view(base: &str, a: &ServerArticle) -> ArticleSummary {
 
 // ------------------------------------------------------------------ Requests
 
-fn check_cursor(cursor: Option<&str>) -> AppResult<()> {
-    if cursor.is_some_and(|c| c.len() > MAX_CURSOR) {
-        return Err(AppError::invalid("Bad page cursor."));
-    }
-    Ok(())
-}
-
-fn check_tool_id(id: &str) -> AppResult<()> {
-    valid_tool_id(id)
-        .then_some(())
-        .ok_or_else(|| AppError::new("not_found", "No such tool."))
-}
-
 fn check_slug(slug: &str) -> AppResult<()> {
     let ok = !slug.is_empty()
         && slug.len() <= 120
@@ -286,41 +207,6 @@ fn check_slug(slug: &str) -> AppResult<()> {
 
     ok.then_some(())
         .ok_or_else(|| AppError::new("not_found", "No such article."))
-}
-
-pub(super) async fn tools(
-    api: &ApiClient,
-    cursor: Option<&str>,
-    query: Option<&str>,
-) -> AppResult<(Vec<Summary>, Option<String>)> {
-    check_cursor(cursor)?;
-    let query: Option<String> = query
-        .map(str::trim)
-        .filter(|q| !q.is_empty())
-        .map(|q| q.chars().take(MAX_QUERY).collect());
-    let mut params = Vec::new();
-    if let Some(cursor) = cursor {
-        params.push(("cursor", cursor));
-    }
-    if let Some(query) = &query {
-        params.push(("q", query.as_str()));
-    }
-    let (list, _): (List<Summary>, _) = api.catalogue(&["tools"], &params).await?;
-    let mut items = list.items;
-    items.retain(|t| valid_tool_id(&t.id));
-
-    Ok((items, list.next_cursor))
-}
-
-/// The flag says whether `entitled` is about the signed-in member.
-pub(super) async fn tool(api: &ApiClient, id: &str) -> AppResult<(Detail, bool)> {
-    check_tool_id(id)?;
-    let (detail, signed): (Detail, _) = api.catalogue(&["tools", id], &[]).await?;
-    if detail.summary.id != id {
-        return Err(AppError::new("server_error", "Unexpected response."));
-    }
-
-    Ok((detail, signed))
 }
 
 pub(super) async fn package(

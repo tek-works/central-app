@@ -19,6 +19,9 @@
  *   autoupdate  installing by itself      autofail    that did not take effect
  *   deb         password wording          windows     installs on restart
  * Discover and tools have their own list in mock-tools.ts.
+ * Console (not installed unless said):
+ *   twc        twc is installed                       norelease   nothing published
+ *   badsig     the download fails its signature       noconsole   no build for this computer
  */
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
@@ -35,6 +38,7 @@ import type {
     ToolData,
     User,
 } from '../lib/ipc/schemas'
+import { consoleCommands } from './mock-console'
 import { toolCommands } from './mock-tools'
 
 const DEFAULTS: Settings = {
@@ -383,6 +387,7 @@ export function installMock(): void {
 
     const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
         ...toolCommands(query, () => auth.signedIn),
+        ...consoleCommands(query),
         app_info: () => ({
             version: '0.1.0',
             platform: 'linux',

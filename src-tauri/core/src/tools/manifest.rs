@@ -5,8 +5,10 @@ use std::collections::BTreeSet;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
+pub use crate::catalogue::valid_tool_id;
 use crate::data::{self, Declaration};
 use crate::error::{AppError, AppResult};
+pub use crate::permission::{Permission, PermissionInfo, describe};
 
 /// The data type monitor results are stored as. The app adds it, with its own
 /// wording, to every tool that may run monitors: it knows what is in them.
@@ -17,77 +19,6 @@ const MONITOR_TYPE_DESCRIPTION: &str = "Each scheduled check this tool runs: its
 const HEARTBEAT_SEC: u32 = 300;
 
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Permission {
-    #[serde(rename = "net.dns")]
-    NetDns,
-    #[serde(rename = "net.tcp")]
-    NetTcp,
-    #[serde(rename = "net.http")]
-    NetHttp,
-    #[serde(rename = "net.private")]
-    NetPrivate,
-    #[serde(rename = "notifications")]
-    Notifications,
-    #[serde(rename = "monitors")]
-    Monitors,
-    #[serde(rename = "files.save")]
-    FilesSave,
-}
-
-/// A permission with the words the member is shown.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PermissionInfo {
-    pub id: Permission,
-    pub title: &'static str,
-    pub description: &'static str,
-}
-
-impl Permission {
-    pub fn info(self) -> PermissionInfo {
-        let (title, description) = match self {
-            Self::NetDns => ("Look up names", "Resolve host names to addresses."),
-            Self::NetTcp => (
-                "Connect to servers",
-                "Open TCP connections to addresses on the internet.",
-            ),
-            Self::NetHttp => (
-                "Make web requests",
-                "Send HTTP and HTTPS requests to addresses on the internet.",
-            ),
-            Self::NetPrivate => (
-                "Reach your local network",
-                "Lets its network permissions also reach this computer and devices on your \
-                 local network.",
-            ),
-            Self::Notifications => ("Raise alerts", "Show alerts on this computer."),
-            Self::Monitors => (
-                "Run scheduled checks",
-                "Check targets on a schedule while TekWorks Central is running, even with the tool \
-                 closed, and alert you when one stops or resumes answering.",
-            ),
-            Self::FilesSave => (
-                "Save files",
-                "Offer a file for you to save. You choose where in a system dialog.",
-            ),
-        };
-
-        PermissionInfo {
-            id: self,
-            title,
-            description,
-        }
-    }
-
-    pub fn parse(id: &str) -> Option<Self> {
-        serde_json::from_value(serde_json::Value::String(id.to_string())).ok()
-    }
-}
-
-pub fn describe<'a>(permissions: impl IntoIterator<Item = &'a Permission>) -> Vec<PermissionInfo> {
-    permissions.into_iter().map(|p| p.info()).collect()
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,11 +90,6 @@ pub struct Manifest {
     pub extension_points: Vec<ExtensionPoint>,
     #[serde(default)]
     pub addon: Option<Addon>,
-}
-
-/// An id the app accepts for a tool or an add-on.
-pub fn valid_tool_id(id: &str) -> bool {
-    data::valid_id(id) && id != "heartbeat"
 }
 
 fn text(value: &str, max: usize) -> bool {

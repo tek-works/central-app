@@ -1,17 +1,23 @@
-//! The only thing in the app that talks to Central.
+//! The only thing that talks to Central, for the app and the command line
+//! client alike.
 //!
 //! Tokens are attached, rotated and stored here. Refresh tokens rotate and
 //! reuse revokes the whole family, so every path that changes the session goes
 //! through `session_lock`: one refresh at a time, and a sign-out cannot be
-//! undone by a refresh that was already in flight.
+//! undone by a refresh that was already in flight. A client that runs several
+//! processes ([`Identity::multi_process`]) holds a file lock as well, and
+//! rereads the stored session after taking it.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use reqwest::{Method, RequestBuilder, StatusCode};
-use serde::Deserialize;
+#[cfg(feature = "app")]
+use reqwest::Method;
+use reqwest::{RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -20,16 +26,78 @@ use crate::auth::{
     pkce,
 };
 use crate::error::{AppError, AppResult};
-use crate::models::{DeviceStart, HoldingPage, Me, TokenResponse, User};
-use crate::secure::SecureStore;
+use crate::models::{DeviceStart, HoldingPage, Me, NotificationPage, TokenResponse, User};
+use crate::secure::{APP_SERVICE, SecureStore, Slot};
 
 const PREFIX: &str = "/api/app/v1";
 const MAX_CURSOR: usize = 512;
 /// The server answers `slow_down` to polls under about 4s apart.
 const MIN_POLL_GAP: Duration = Duration::from_millis(4500);
 
+/// Which TekWorks client this is. Each signs in as its own device and keeps its
+/// own session: refresh tokens rotate, so two programs must never share one.
+#[derive(Debug, Clone, Copy)]
+pub struct Identity {
+    /// The `User-Agent` product.
+    pub agent: &'static str,
+    /// Credential store service, and the data directory name.
+    pub service: &'static str,
+    /// Put before the host name on the approval screen.
+    pub program: Option<&'static str>,
+    /// Several processes may use the stored session at once, each short lived.
+    pub multi_process: bool,
+}
+
+impl Identity {
+    pub const APP: Self = Self {
+        agent: "TekWorks-App",
+        service: APP_SERVICE,
+        program: None,
+        multi_process: false,
+    };
+
+    /// `twc`.
+    pub const CLI: Self = Self {
+        agent: "TekWorks-CLI",
+        service: "net.tekworks.cli",
+        program: Some("twc"),
+        multi_process: true,
+    };
+}
+
+/// What a multi-process client keeps besides the refresh token.
+struct Shared {
+    lock: PathBuf,
+    /// So that one command does not cost one rotation.
+    access: SecureStore,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredAccess {
+    token: String,
+    /// Unix seconds.
+    expires_at: u64,
+    owner: String,
+}
+
+/// Held around every change to the session.
+struct SessionGuard<'a> {
+    _local: tokio::sync::MutexGuard<'a, ()>,
+    /// Unlocked when dropped.
+    _file: Option<File>,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 pub struct ApiClient {
     http: reqwest::Client,
+    identity: Identity,
+    shared: Option<Shared>,
     base: String,
     version: String,
     store: SecureStore,
@@ -47,15 +115,24 @@ pub struct ApiClient {
 /// An HTTP client that never follows redirects: following one would resend the
 /// request, and its credentials, wherever it points.
 pub fn http_client(version: &str) -> AppResult<reqwest::Client> {
+    client_for(Identity::APP, version)
+}
+
+/// TLS needs naming once per process, before the first client.
+pub(crate) fn install_tls() {
     // Name the TLS provider rather than rely on there being exactly one. `ring`
     // is what the updater plugin builds with; it is deprecated for lacking
     // post-quantum key exchange, and the alternative (aws-lc) needs a C and
     // CMake toolchain on every target.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+fn client_for(identity: Identity, version: &str) -> AppResult<reqwest::Client> {
+    install_tls();
 
     reqwest::Client::builder()
-        .user_agent(format!("TekWorks-App/{version}"))
+        .user_agent(format!("{}/{version}", identity.agent))
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
@@ -64,27 +141,45 @@ pub fn http_client(version: &str) -> AppResult<reqwest::Client> {
 }
 
 impl ApiClient {
+    /// The desktop app's client. See [`Self::for_identity`].
+    pub fn new(base: &str, version: &str, data_dir: &Path) -> AppResult<Self> {
+        Self::for_identity(Identity::APP, base, version, data_dir)
+    }
+
     /// `base` must come from [`crate::base`]. Restores the stored session
     /// without touching the network.
-    pub fn new(base: &str, version: &str, data_dir: &Path) -> AppResult<Self> {
-        let store = SecureStore::new(data_dir, base);
+    pub fn for_identity(
+        identity: Identity,
+        base: &str,
+        version: &str,
+        data_dir: &Path,
+    ) -> AppResult<Self> {
+        let store = SecureStore::slot(identity.service, Slot::Refresh, data_dir, base);
+        let shared = identity.multi_process.then(|| Shared {
+            lock: data_dir.join("session.lock"),
+            access: SecureStore::slot(identity.service, Slot::Access, data_dir, base),
+        });
         let user_file = data_dir.join(match crate::base::scope(base) {
             Some(scope) => format!("user-{scope}.json"),
             None => "user.json".to_string(),
         });
 
         let refresh = store.load();
-        let user = refresh
+        let user = refresh.as_ref().and_then(|_| read_user(&user_file));
+        let access = refresh
             .as_ref()
-            .and_then(|_| serde_json::from_str(&std::fs::read_to_string(&user_file).ok()?).ok());
+            .and_then(|_| read_access(&shared.as_ref()?.access));
 
         Ok(Self {
-            http: http_client(version)?,
+            http: client_for(identity, version)?,
+            identity,
+            shared,
             base: base.to_string(),
             version: version.to_string(),
             store,
             user_file,
             state: Mutex::new(AuthState {
+                access,
                 refresh,
                 user,
                 ..Default::default()
@@ -107,6 +202,46 @@ impl ApiClient {
         self.state().status()
     }
 
+    async fn lock_session(&self) -> AppResult<SessionGuard<'_>> {
+        let local = self.session_lock.lock().await;
+        let file = match &self.shared {
+            Some(shared) => {
+                let path = shared.lock.clone();
+                // Waiting for another process blocks a thread.
+                let file = tokio::task::spawn_blocking(move || lock_file(&path))
+                    .await
+                    .map_err(|e| AppError::internal(format!("session lock: {e}")))??;
+                self.reload();
+                Some(file)
+            }
+            None => None,
+        };
+
+        Ok(SessionGuard {
+            _local: local,
+            _file: file,
+        })
+    }
+
+    /// Take up what another process stored: it may have rotated the refresh
+    /// token, and presenting the old one would revoke the sign-in.
+    fn reload(&self) {
+        let Some(shared) = &self.shared else { return };
+        let refresh = self.store.load();
+        let access = refresh.as_ref().and_then(|_| read_access(&shared.access));
+
+        if self.state().refresh == refresh {
+            return;
+        }
+
+        let user = refresh.as_ref().and_then(|_| read_user(&self.user_file));
+        let mut state = self.state();
+        state.epoch += 1;
+        state.refresh = refresh;
+        state.access = access;
+        state.user = user;
+    }
+
     // ----------------------------------------------------------- Device flow
 
     /// Start a login, discarding any earlier one.
@@ -116,7 +251,7 @@ impl ApiClient {
         let (verifier, challenge) = pkce();
         let body = json!({
             "codeChallenge": challenge,
-            "client": client_info(&self.version),
+            "client": client_info(&self.version, self.identity.program),
         });
         let start: DeviceStart = self.post("/auth/device", &body).await?;
 
@@ -218,7 +353,13 @@ impl ApiClient {
             }
         };
 
-        let _session = self.session_lock.lock().await;
+        let _session = match self.lock_session().await {
+            Ok(guard) => guard,
+            Err(e) => {
+                self.revoke(&tokens.refresh_token).await;
+                return Err(e);
+            }
+        };
 
         // Cancelled or restarted while the request was in flight: the user no
         // longer wants this session, so give it back.
@@ -276,6 +417,10 @@ impl ApiClient {
 
     /// Take a freshly issued pair. Caller holds `session_lock`.
     fn adopt(&self, tokens: TokenResponse) -> User {
+        if let Some(shared) = &self.shared {
+            shared.access.clear();
+        }
+
         // Persisted first: the old refresh token is already dead. If it cannot
         // be stored the session still works until the app exits.
         if let Err(e) = self.store.save(&tokens.refresh_token) {
@@ -283,6 +428,20 @@ impl ApiClient {
         }
 
         let user = tokens.user.sanitised(&self.base);
+
+        if let Some(shared) = &self.shared {
+            let stored = StoredAccess {
+                token: tokens.access_token.clone(),
+                expires_at: unix_now().saturating_add(tokens.expires_in.min(86_400)),
+                owner: user.id.clone(),
+            };
+            let saved = serde_json::to_string(&stored)
+                .map_err(AppError::from)
+                .and_then(|json| shared.access.save(&json));
+            if let Err(e) = saved {
+                tracing::warn!("could not cache the access token: {e}");
+            }
+        }
 
         // Token, refresh token and user change together: nobody may see one
         // account's token beside another's profile.
@@ -316,6 +475,9 @@ impl ApiClient {
     /// Drop the local session. Caller holds `session_lock`.
     fn forget(&self) -> Option<String> {
         self.store.clear();
+        if let Some(shared) = &self.shared {
+            shared.access.clear();
+        }
         let _ = std::fs::remove_file(&self.user_file);
 
         let mut state = self.state();
@@ -330,7 +492,8 @@ impl ApiClient {
 
     /// Always signs this device out; revoking on the server is best effort.
     pub async fn logout(&self) {
-        let _session = self.session_lock.lock().await;
+        // Signs out even if the lock cannot be had.
+        let _session = self.lock_session().await;
 
         if let Some(token) = self.forget() {
             self.revoke(&token).await;
@@ -359,7 +522,7 @@ impl ApiClient {
             return Ok(token);
         }
 
-        let _session = self.session_lock.lock().await;
+        let _session = self.lock_session().await?;
 
         // Someone else may have refreshed while this caller waited.
         if let Some(token) = usable(&self.state()) {
@@ -373,7 +536,7 @@ impl ApiClient {
             .ok_or_else(AppError::unauthorized)?;
         let body = json!({
             "refreshToken": refresh,
-            "client": client_info(&self.version),
+            "client": client_info(&self.version, self.identity.program),
         });
 
         let (status, text) = send(self.http.post(self.url("/auth/refresh")).json(&body)).await?;
@@ -497,6 +660,7 @@ impl ApiClient {
     }
 
     /// A file from the API, refused past `max` bytes.
+    #[cfg(feature = "app")]
     pub(crate) async fn download(&self, segments: &[&str], max: u64) -> AppResult<Vec<u8>> {
         let url = self.route(segments, &[])?;
         let (response, _) = self.open_get(url, Duration::from_secs(180)).await?;
@@ -515,7 +679,7 @@ impl ApiClient {
 
     /// Become `user_id` without a browser. The refresh token names the account
     /// so a mock server can answer for the right one.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "app"))]
     pub(crate) fn test_sign_in(&self, user_id: &str) {
         self.state().epoch += 1;
         self.adopt(TokenResponse {
@@ -542,6 +706,7 @@ impl ApiClient {
     }
 
     /// An access token the server issued to `account`, or nothing.
+    #[cfg(feature = "app")]
     async fn token_for(&self, account: &str, rejected: Option<&str>) -> AppResult<String> {
         if self.account_id().as_deref() != Some(account) {
             return Err(AppError::account_changed());
@@ -558,6 +723,7 @@ impl ApiClient {
     /// A bearer request on behalf of exactly `account`, retried once through a
     /// refresh. Fails without sending if the session belongs to anyone else.
     /// `path` is built by this crate, never by the webview.
+    #[cfg(feature = "app")]
     pub(crate) async fn request_as(
         &self,
         account: &str,
@@ -600,7 +766,9 @@ impl ApiClient {
         let mut me: Me = self.get("/me", None).await?;
         me.user = me.user.sanitised(&self.base);
 
-        let _session = self.session_lock.lock().await;
+        let Ok(_session) = self.lock_session().await else {
+            return Ok(me);
+        };
 
         // Not if a sign-out or another sign-in landed while in flight.
         let same_session = {
@@ -622,6 +790,70 @@ impl ApiClient {
     pub async fn licenses(&self, cursor: Option<&str>) -> AppResult<HoldingPage> {
         self.get("/licenses", cursor).await
     }
+
+    pub async fn notifications(&self, cursor: Option<&str>) -> AppResult<NotificationPage> {
+        self.get("/notifications", cursor).await
+    }
+
+    /// Mark the member's notifications read; `None` is all of them. Returns how
+    /// many are left unread.
+    pub async fn mark_notifications_read(&self, ids: Option<&[String]>) -> AppResult<u64> {
+        #[derive(Deserialize)]
+        struct Left {
+            unread: u64,
+        }
+
+        let body = match ids {
+            Some(ids) if ids.is_empty() || ids.len() > 100 => {
+                return Err(AppError::invalid("Between 1 and 100 notifications."));
+            }
+            Some(ids) => json!({ "ids": ids }),
+            None => json!({ "all": true }),
+        };
+
+        let url = self.url("/notifications/read");
+        let mut token = self.access_token(None).await?;
+        let post = |token: &str| self.http.post(&url).bearer_auth(token).json(&body);
+        let (mut status, mut text) = send(post(&token)).await?;
+
+        if status == StatusCode::UNAUTHORIZED {
+            token = self.access_token(Some(&token)).await?;
+            (status, text) = send(post(&token)).await?;
+        }
+
+        Ok(decode::<Left>(status, &text)?.unread)
+    }
+}
+
+fn read_user(path: &Path) -> Option<User> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+fn read_access(store: &SecureStore) -> Option<AccessToken> {
+    let stored: StoredAccess = serde_json::from_str(&store.load()?).ok()?;
+    let left = stored.expires_at.saturating_sub(unix_now());
+
+    (left > 0).then(|| AccessToken::new(stored.token, left, stored.owner))
+}
+
+fn lock_file(path: &Path) -> std::io::Result<File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let file = options.open(path)?;
+    file.lock()?;
+
+    Ok(file)
 }
 
 const MAX_JSON: u64 = 2 * 1024 * 1024;

@@ -68,6 +68,8 @@ jobs:
                   cd src-tauri
                   cargo fmt --all --check
                   cargo clippy --workspace --all-targets -- -D warnings
+                  # The core as the command line client builds it.
+                  cargo clippy -p tekworks-core --no-default-features -- -D warnings
                   cargo test --workspace
 
             - name: Build and sign

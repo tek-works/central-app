@@ -7,6 +7,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use std::sync::Arc;
 
 use tekworks_core::api::ApiClient;
+use tekworks_core::console::Console;
 use tekworks_core::data::Hub;
 use tekworks_core::logging::Audit;
 use tekworks_core::settings::SettingsStore;
@@ -22,6 +23,8 @@ pub struct AppState {
     pub hub: Arc<Hub>,
     /// Installed tools and their frames.
     pub tools: Arc<Tools>,
+    /// `twc`, installed and run for the Console page.
+    pub console: Console,
     /// Wakes the background cycle early.
     pub wake: tokio::sync::Notify,
     pub update_memory: UpdateMemory,
@@ -70,6 +73,12 @@ impl AppState {
             Arc::new(SystemResolver),
             move |event| tool_event(&events, event),
         )?);
+        // The release key `build.rs` compiles in, the one updates are checked with.
+        let console = Console::new(
+            data_dir.join("console"),
+            option_env!("TEKWORKS_UPDATER_PUBKEY"),
+            &version,
+        )?;
         let update_memory = UpdateMemory::load(data_dir.join("update.json"));
         let launch = update_memory.launched(&version, now_ms());
 
@@ -79,6 +88,7 @@ impl AppState {
             api,
             hub,
             tools,
+            console,
             wake: Default::default(),
             update_memory,
             launch,

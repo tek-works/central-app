@@ -1,6 +1,6 @@
 [package]
 name = "tekworks-core"
-description = "Platform-independent core of the TekWorks app: API client, auth, secure store, settings, updater resolution, logging"
+description = "Platform-independent core of TekWorks Central: what the app and the twc command line client share, and the app's own non-window logic"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,20 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = []
+default = ["app"]
+# Everything only the desktop app needs: tool storage and packages, sync,
+# settings, updates, logs, window geometry and the Console. The command line
+# client turns it off (`default-features = false`).
+app = [
+    "dep:minisign-verify",
+    "dep:rusqlite",
+    "dep:time",
+    "dep:uuid",
+    "dep:zip",
+    "tokio/io-util",
+    "tokio/macros",
+    "tokio/process",
+]
 # The OS credential store. On in the app; off for `cargo test -p tekworks-core`
 # so tests never touch a developer's keychain.
 os-keyring = ["dep:keyring"]
@@ -18,20 +31,20 @@ base64 = "0.22"
 gethostname = "1"
 rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["json", "gzip", "rustls-no-provider"] }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-minisign-verify = "0.3"
+minisign-verify = { version = "0.3", optional = true }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
-time = { version = "0.3", features = ["formatting", "parsing"] }
+time = { version = "0.3", features = ["formatting", "parsing"], optional = true }
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 tracing = "0.1"
 url = "2"
-uuid = { version = "1.29.3", features = ["v4"] }
-zip = { version = "9.9", default-features = false, features = ["deflate"] }
+uuid = { version = "1.29.3", features = ["v4"], optional = true }
+zip = { version = "9.9", default-features = false, features = ["deflate"], optional = true }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
 keyring = { version = "4", optional = true }

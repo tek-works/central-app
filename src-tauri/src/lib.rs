@@ -232,6 +232,10 @@ pub fn run() {
             commands::tools::tool_open,
             commands::tools::tool_close,
             commands::tools::tool_call,
+            commands::console::console_status,
+            commands::console::console_install,
+            commands::console::console_run,
+            commands::console::console_cancel,
             #[cfg(debug_assertions)]
             commands::tools::dev_tool_load,
             #[cfg(debug_assertions)]

@@ -73,6 +73,7 @@ pub(crate) struct AccessToken {
     pub expires_at: Instant,
     /// The account the server issued it to. Requests that carry one account's
     /// data check this, not the cached profile.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
     pub owner: String,
 }
 
@@ -143,17 +144,18 @@ pub fn platform() -> &'static str {
 }
 
 /// An untrusted label for a person to recognise on the approval screen.
-pub fn client_info(version: &str) -> Client {
+/// `program` names a client other than the app (`twc`).
+pub fn client_info(version: &str, program: Option<&str>) -> Client {
     let host = gethostname::gethostname().to_string_lossy().into_owned();
 
     Client {
-        name: device_name(&host),
+        name: device_name(&host, program),
         platform: platform().to_string(),
         version: version.chars().take(32).collect(),
     }
 }
 
-fn device_name(host: &str) -> String {
+fn device_name(host: &str, program: Option<&str>) -> String {
     let name: String = host
         .chars()
         .filter(|c| !c.is_control())
@@ -163,10 +165,15 @@ fn device_name(host: &str) -> String {
         .to_string();
 
     // `localhost` is what a phone or an unconfigured machine reports.
-    if name.is_empty() || name == "localhost" {
-        format!("TekWorks Central on {}", platform())
-    } else {
-        name
+    let unknown = name.is_empty() || name == "localhost";
+
+    match program {
+        Some(program) => {
+            let host = if unknown { platform() } else { &name };
+            format!("{program} on {host}").chars().take(64).collect()
+        }
+        None if unknown => format!("TekWorks Central on {}", platform()),
+        None => name,
     }
 }
 
@@ -190,8 +197,11 @@ mod tests {
 
     #[test]
     fn device_names_fit_the_contract() {
-        assert_eq!(device_name(&"x".repeat(200)).len(), 64);
-        assert_eq!(device_name("de\u{0}sk\n"), "desk");
-        assert!(device_name("").starts_with("TekWorks Central on "));
+        assert_eq!(device_name(&"x".repeat(200), None).len(), 64);
+        assert_eq!(device_name("de\u{0}sk\n", None), "desk");
+        assert!(device_name("", None).starts_with("TekWorks Central on "));
+        assert_eq!(device_name("desk", Some("twc")), "twc on desk");
+        assert_eq!(device_name(&"x".repeat(200), Some("twc")).len(), 64);
+        assert!(device_name("localhost", Some("twc")).starts_with("twc on "));
     }
 }

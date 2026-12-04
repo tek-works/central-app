@@ -69,6 +69,10 @@
         "allow-tool-open",
         "allow-tool-close",
         "allow-tool-call",
+        "allow-console-status",
+        "allow-console-install",
+        "allow-console-run",
+        "allow-console-cancel",
         "allow-dev-tool-load",
         "allow-dev-tool-reload"
     ]

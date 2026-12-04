@@ -491,7 +491,8 @@ impl Tools {
         cursor: Option<&str>,
         query: Option<&str>,
     ) -> AppResult<Paged<CatalogueTool>> {
-        let (items, next_cursor) = catalogue::tools(&self.api, cursor, query).await?;
+        let catalogue::List { items, next_cursor } =
+            catalogue::tools(&self.api, cursor, query).await?;
 
         Ok(Paged {
             items: items.iter().map(|s| self.catalogue_view(s)).collect(),

@@ -43,6 +43,13 @@ in a sandboxed frame with no network and no access to the app; it asks for
 things by message, and Rust checks each request against the permissions you
 approved. See [docs/tools-contract.md](docs/tools-contract.md).
 
+## Console
+
+The Console page runs [`twc`](https://github.com/tek-works/central-cli), the
+TekWorks Central command line client. The app downloads it on request, checks
+its signature against the app's release key and runs only that program: it is
+not a shell.
+
 ## Data
 
 Everything a tool records stays on the computer unless the member turns on web

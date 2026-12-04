@@ -20,10 +20,8 @@ use crate::fsx::write_private;
     any(target_os = "windows", target_os = "macos", target_os = "linux")
 ))]
 mod os {
-    const SERVICE: &str = "net.tekworks.desktop";
-
-    pub fn get(account: &str) -> Option<String> {
-        match keyring::Entry::new(SERVICE, account).and_then(|e| e.get_password()) {
+    pub fn get(service: &str, account: &str) -> Option<String> {
+        match keyring::Entry::new(service, account).and_then(|e| e.get_password()) {
             Ok(value) => Some(value),
             Err(keyring::Error::NoEntry) => None,
             Err(e) => {
@@ -33,8 +31,8 @@ mod os {
         }
     }
 
-    pub fn set(account: &str, value: &str) -> bool {
-        match keyring::Entry::new(SERVICE, account).and_then(|e| e.set_password(value)) {
+    pub fn set(service: &str, account: &str, value: &str) -> bool {
+        match keyring::Entry::new(service, account).and_then(|e| e.set_password(value)) {
             Ok(()) => true,
             Err(e) => {
                 tracing::warn!("credential store write: {e}");
@@ -43,8 +41,8 @@ mod os {
         }
     }
 
-    pub fn delete(account: &str) {
-        if let Ok(entry) = keyring::Entry::new(SERVICE, account) {
+    pub fn delete(service: &str, account: &str) {
+        if let Ok(entry) = keyring::Entry::new(service, account) {
             let _ = entry.delete_credential();
         }
     }
@@ -56,33 +54,52 @@ mod os {
     any(target_os = "windows", target_os = "macos", target_os = "linux")
 )))]
 mod os {
-    pub fn get(_account: &str) -> Option<String> {
+    pub fn get(_service: &str, _account: &str) -> Option<String> {
         None
     }
 
-    pub fn set(_account: &str, _value: &str) -> bool {
+    pub fn set(_service: &str, _account: &str, _value: &str) -> bool {
         false
     }
 
-    pub fn delete(_account: &str) {}
+    pub fn delete(_service: &str, _account: &str) {}
+}
+
+/// The desktop app's credential store service: its bundle identifier.
+pub const APP_SERVICE: &str = "net.tekworks.desktop";
+
+/// What is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    Refresh,
+    /// Only kept by a client that runs one process per command.
+    Access,
 }
 
 pub struct SecureStore {
+    service: &'static str,
     account: String,
     fallback: PathBuf,
 }
 
 impl SecureStore {
+    /// The desktop app's refresh token.
     pub fn new(data_dir: &Path, base: &str) -> Self {
+        Self::slot(APP_SERVICE, Slot::Refresh, data_dir, base)
+    }
+
+    pub fn slot(service: &'static str, slot: Slot, data_dir: &Path, base: &str) -> Self {
+        let (account, file) = match slot {
+            Slot::Refresh => ("refresh-token", "credentials"),
+            Slot::Access => ("access-token", "access"),
+        };
         let (account, file) = match crate::base::scope(base) {
-            Some(scope) => (
-                format!("refresh-token@{scope}"),
-                format!("credentials-{scope}.bin"),
-            ),
-            None => ("refresh-token".to_string(), "credentials.bin".to_string()),
+            Some(scope) => (format!("{account}@{scope}"), format!("{file}-{scope}.bin")),
+            None => (account.to_string(), format!("{file}.bin")),
         };
 
         Self {
+            service,
             account,
             fallback: data_dir.join(file),
         }
@@ -96,23 +113,23 @@ impl SecureStore {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .or_else(|| os::get(&self.account))
+            .or_else(|| os::get(self.service, &self.account))
     }
 
     pub fn save(&self, token: &str) -> AppResult<()> {
-        if os::set(&self.account, token) {
+        if os::set(self.service, &self.account, token) {
             let _ = std::fs::remove_file(&self.fallback);
             return Ok(());
         }
 
         write_private(&self.fallback, token.as_bytes())?;
-        os::delete(&self.account);
+        os::delete(self.service, &self.account);
 
         Ok(())
     }
 
     pub fn clear(&self) {
-        os::delete(&self.account);
+        os::delete(self.service, &self.account);
         let _ = std::fs::remove_file(&self.fallback);
     }
 }

@@ -230,7 +230,7 @@ impl Hub {
     }
 
     pub fn device_name(&self) -> String {
-        crate::auth::client_info("0").name
+        crate::auth::client_info("0", None).name
     }
 
     // ------------------------------------------------------------ The registry

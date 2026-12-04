@@ -54,6 +54,10 @@ const COMMANDS: &[&str] = &[
     "tool_open",
     "tool_close",
     "tool_call",
+    "console_status",
+    "console_install",
+    "console_run",
+    "console_cancel",
     "dev_tool_load",
     "dev_tool_reload",
 ];

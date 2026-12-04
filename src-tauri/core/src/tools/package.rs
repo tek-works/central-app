@@ -9,11 +9,9 @@ use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
-use base64::Engine as _;
-use minisign_verify::{PublicKey, Signature};
-
 use super::manifest::{MAX_MANIFEST_BYTES, Manifest};
 use crate::error::{AppError, AppResult};
+use crate::signature::TrustedKey;
 
 pub const MAX_PACKED: u64 = 20 * 1024 * 1024;
 pub const MAX_UNPACKED: u64 = 60 * 1024 * 1024;
@@ -36,35 +34,18 @@ fn bad_signature() -> AppError {
 // ------------------------------------------------------------------ Signature
 
 /// The TekWorks tools key.
-pub struct ToolsKey(PublicKey);
+pub struct ToolsKey(TrustedKey);
 
 impl ToolsKey {
-    /// From the form `tauri signer` writes: the base64 of a minisign public key
-    /// file.
     pub fn parse(raw: &str) -> Option<Self> {
-        let text = crate::updater::public_key(Some(raw))?;
-        let file = base64::engine::general_purpose::STANDARD
-            .decode(text)
-            .ok()?;
-        PublicKey::decode(std::str::from_utf8(&file).ok()?)
-            .ok()
-            .map(Self)
+        TrustedKey::parse(raw).map(Self)
     }
 
-    /// `signature` is the base64 of a minisign signature file, as
-    /// `tauri signer sign` writes it.
     pub fn verify(&self, bytes: &[u8], signature: &str) -> AppResult<()> {
-        let compact: String = signature.chars().filter(|c| !c.is_whitespace()).collect();
-        let file = base64::engine::general_purpose::STANDARD
-            .decode(compact)
-            .map_err(|_| bad_signature())?;
-        let file = std::str::from_utf8(&file).map_err(|_| bad_signature())?;
-        let signature = Signature::decode(file).map_err(|_| bad_signature())?;
-
-        // Prehashed signatures only.
         self.0
-            .verify(bytes, &signature, false)
-            .map_err(|_| bad_signature())
+            .verify(bytes, signature)
+            .map(drop)
+            .ok_or_else(bad_signature)
     }
 }
 

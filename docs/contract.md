@@ -11,6 +11,7 @@ The one document the server, the Rust shell (`src-tauri/`) and the React UI (`sr
 | Binary / npm name | `tekworks` / `tekworks-app` |
 | Deep-link scheme | `tekworks://` (a wake-up only; nothing is read from the URL but the fact it arrived) |
 | Version | `0.1.0` in `package.json`, `tauri.conf.json`, `Cargo.toml` |
+| Command line client | `twc` (repository `tek-works/central-cli`), built on `tekworks-core`; see Command line client |
 | Platforms | Linux, Windows, macOS now. Keep mobile buildable where it costs nothing (`#[cfg(desktop)]` on desktop-only parts). |
 | Central base URL | Default `https://central.tekworks.net`. Build-time `TEKWORKS_API_BASE` overrides; debug builds also read it at run time. Never a setting, never a webview argument. `http://` is accepted only in debug builds or for loopback. |
 
@@ -25,6 +26,8 @@ JSON, camelCase. Success is the object itself with a 2xx status. Failure is `{ "
 Sign-in is the OAuth 2.0 device authorization grant (RFC 8628) with PKCE S256.
 
 `Client` = `{ name: string (1..64), platform: "linux"|"windows"|"macos"|"android"|"ios"|"unknown", version: string (1..32) }`
+
+These routes serve every TekWorks client: this app and the command line client. The app's `name` is the host name and its `User-Agent` is `TekWorks-App/<version>`; the command line client sends `twc on <host name>` and `TekWorks-CLI/<version>`. Both are labels, never authorisation inputs.
 
 | Method, path | Auth | Body | 200 response |
 | --- | --- | --- | --- |
@@ -238,6 +241,63 @@ Events: `tools-changed` (no payload), `tool-event` (`{ toolId, event: "monitor-r
 - Send nothing else into a frame than replies and `{ tw: 1, event, data }`: `theme` (`{ theme: "dark"|"light", scale: number }`, on each frame load and on change), `visibility` (`{ visible: boolean }`), `monitor-result` (from `tool-event`). Nothing about the account, and nothing from `__TAURI_INTERNALS__`.
 - On `tools-changed`, `tool_open` may now answer differently: close and reopen the frame if the tool's version or add-ons changed, and remove it if the tool is gone or disabled (`tool_call` then rejects with `not_found` or `tool_disabled`).
 
+## Command line client
+
+`twc` uses the HTTP API above through `tekworks-core` with `default-features = false` (no tool storage, no tool packages, no window or updater code). A change to those modules is a change to both programs.
+
+**It is a separate device, not a second user of the app's session.** Refresh tokens rotate and a reused one revokes the whole family, so the two never share one: `twc login` runs its own device grant, appears on its own in the account's signed-in apps and is revoked on its own. Signing out of one leaves the other signed in.
+
+| What | Where |
+| --- | --- |
+| Refresh token | OS credential store, service `net.tekworks.cli`; else `<data>/net.tekworks.cli/credentials.bin`, mode 600, not encrypted |
+| Access token | Same two places (`access.bin`), so that one command does not cost one rotation |
+| Cached profile, `session.lock` | `<data>/net.tekworks.cli/` (local, non-roaming data directory) |
+
+Several `twc` processes may run at once, so every change to its session is made while holding an exclusive lock on `session.lock`, after rereading what is stored.
+
+The same base URL rules apply (`TEKWORKS_API_BASE`; no option and no setting changes it).
+
+The Console (below) lets the webview choose `twc`'s arguments. So `twc` must never print a token, and must have no command or option that reads or writes a file the caller names, runs another program of the caller's choosing, or changes which server it talks to. Adding one means changing the Console's rules first.
+
+## Console
+
+A page that runs `twc` and nothing else. It is not a shell: Rust runs the one binary it installed itself, with arguments split from the typed line, and no shell, variable, glob, pipe or redirection is involved.
+
+| Command | Args | Returns |
+| --- | --- | --- |
+| `console_status` | | `ConsoleStatus` (no network) |
+| `console_install` | | `ConsoleStatus`; downloads, verifies and installs the latest stable release. Already having it is not an error. |
+| `console_run` | `{ line: string (at most 4096 bytes) }` | `ConsoleResult` when the command ends; output arrives meanwhile as `console-output` events |
+| `console_cancel` | | `null`; stops the running command, if any |
+
+`ConsoleStatus` = `{ supported: boolean (there is a twc build for this computer), installed: boolean, version: string|null }`
+
+`ConsoleResult` = `{ exitCode: integer|null (null: stopped), cancelled: boolean, timedOut: boolean, truncated: boolean }`
+
+Event `console-output`: `{ stream: "stdout"|"stderr", text: string }`, in whole lines where possible, control characters other than newline and tab removed.
+
+Rules:
+
+- The line is split on spaces and tabs. `'…'` and `"…"` group words; a backslash escapes a quote, a backslash or a space, and is otherwise itself. An unclosed quote, another control character, more than 64 words or an empty line is `invalid_request`. A first word `twc` is dropped.
+- One command at a time (`busy`). No standard input. A command is stopped after 11 minutes (a sign-in lasts 10) or after 1 MiB of output.
+- Nothing about the app's own session is given to `twc`.
+
+### Installing twc
+
+From the GitHub releases of `tek-works/central-cli`, the one marked latest (never a draft or pre-release), tag `vMAJOR.MINOR.PATCH`. Assets:
+
+| Computer | Asset |
+| --- | --- |
+| Linux x86_64 | `twc-<version>-linux-x86_64` |
+| Windows x86_64 | `twc-<version>-windows-x86_64.exe` |
+| macOS (Intel and Apple silicon) | `twc-<version>-macos-universal` |
+
+each with `<asset>.sig`, as `tauri signer sign --app-version <version>` writes it, made with the app's release key (`src-tauri/updater.pub`, the same key that signs app updates). Before the file is made executable Rust requires a valid signature whose signed comment names exactly that file and that version. It then requires the new program to answer `--version` with it, and only then replaces the installed one. A lower version never replaces a higher one. Redirects are followed only over https to GitHub's hosts, and no credential is sent.
+
+The binary is kept in `<app data>/console/` and is not put on the `PATH`.
+
+Added error codes: `no_release` (nothing published yet), `incompatible` (no build for this computer), `bad_signature`, `busy`, `rate_limited` (GitHub's limit), `install_failed`.
+
 ## Updates
 
 Tauri updater, signature-checked against the public key compiled in from `src-tauri/updater.pub` (or build-time `TEKWORKS_UPDATER_PUBKEY`). Endpoint: build-time `TEKWORKS_UPDATER_ENDPOINT`, default `<base>/api/app/v1/updates/<channel file>` where the file is `latest.json` (stable) or `latest-beta.json` (beta). The endpoint and key are not settings. With no key, `canInstall` is false and `reason` says so. A 404 from the endpoint means "no release published", reported as not available, not an error.
@@ -254,9 +314,11 @@ Automatic installs are off by default; checking (`autoCheckUpdates`) is on.
 
 ## UI layout
 
-Left sidebar, top to bottom: **Discover**, **Home**, **Notifications** (with the unread count), then a section headed **Tools** listing the installed tools (add-ons are not listed: they have no screen; a tool that cannot run now is dimmed). Bottom, pinned: a section headed **Account** holding Services, Licenses, Profile, Settings, and the sign-in/out control. The Tools list comes from `tools_installed`; there is no compiled-in registry. Settings has sections for notifications (mutes) and for data and sync. Routes: `/`, `/discover`, `/discover/tools/:id`, `/discover/articles/:slug`, `/notifications`, `/tools/:id`, `/account/services`, `/account/licenses`, `/account/profile`, `/account/settings`.
+Left sidebar, top to bottom: **Discover**, **Home**, **Notifications** (with the unread count), then a section headed **Tools** listing the installed tools (add-ons are not listed: they have no screen; a tool that cannot run now is dimmed). Bottom, pinned: **Console**, then a section headed **Account** holding Services, Licenses, Profile, Settings, and the sign-in/out control. The Tools list comes from `tools_installed`; there is no compiled-in registry. Settings has sections for notifications (mutes) and for data and sync. Routes: `/`, `/discover`, `/discover/tools/:id`, `/discover/articles/:slug`, `/notifications`, `/tools/:id`, `/console`, `/account/services`, `/account/licenses`, `/account/profile`, `/account/settings`.
 
-Services, Licenses and Profile need a session and show a sign-in prompt without one. Discover, Home, installed tools and Settings work signed out.
+Services, Licenses and Profile need a session and show a sign-in prompt without one. Discover, Home, installed tools, Console and Settings work signed out.
+
+Console shows only an **Install central-cli** button until `twc` is installed, then the output, a one-line input (up and down recall earlier lines), Stop while a command runs, and a button to check for a newer `twc`. It says that `twc` has its own sign-in. Output is kept while other pages are open.
 
 `signedIn` with `user: null` means a stored session whose profile is not cached. The UI then calls `account_me` until it succeeds (at once, every 10s, and on request), showing an offline state with Retry and Sign out meanwhile, never an endless spinner. Success emits `auth-changed`.
 

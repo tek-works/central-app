@@ -80,6 +80,32 @@ pub struct Activation {
     pub revoked: bool,
 }
 
+/// A website notification, as the server sends it. `path` is site-relative and
+/// is only ever opened through `site::site_path_url`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebNotification {
+    pub id: String,
+    pub created_at: String,
+    pub category: String,
+    pub severity: String,
+    pub title: String,
+    pub body: String,
+    pub path: Option<String>,
+    pub read_at: Option<String>,
+}
+
+/// Newest first.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationPage {
+    pub items: Vec<WebNotification>,
+    #[serde(default)]
+    pub unread: u64,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceStart {

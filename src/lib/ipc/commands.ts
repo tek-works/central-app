@@ -8,6 +8,9 @@ import {
     articleSchema,
     catalogueToolDetailSchema,
     catalogueToolPageSchema,
+    consoleOutputSchema,
+    consoleResultSchema,
+    consoleStatusSchema,
     installedToolsSchema,
     installPlanSchema,
     toolEventSchema,
@@ -28,6 +31,7 @@ import {
     updateProgressSchema,
     updateStatusSchema,
     type AuthStatus,
+    type ConsoleOutput,
     type Settings,
     type SitePage,
     type ToolEvent,
@@ -125,6 +129,11 @@ export const ipc = {
     devToolReload: (toolId: string) =>
         call('dev_tool_reload', installedToolsSchema, { toolId }),
 
+    consoleStatus: () => call('console_status', consoleStatusSchema),
+    consoleInstall: () => call('console_install', consoleStatusSchema),
+    consoleRun: (line: string) => call('console_run', consoleResultSchema, { line }),
+    consoleCancel: () => call('console_cancel', none),
+
     /** Debug builds only. */
     devSampleRun: (toolId: string, alert: boolean) =>
         call('dev_sample_run', none, { toolId, alert }),
@@ -151,4 +160,6 @@ export const events = {
         subscribe('update-progress', updateProgressSchema, on),
     updateAuto: (on: (event: UpdateAuto) => void) =>
         subscribe('update-auto', updateAutoSchema, on),
+    consoleOutput: (on: (output: ConsoleOutput) => void) =>
+        subscribe('console-output', consoleOutputSchema, on),
 }
