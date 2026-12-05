@@ -127,11 +127,25 @@ update one, take the SHA from the action's own repository
 (`git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>*'`; for an
 annotated tag, the line ending `^{}`).
 
-Download the assets into an empty directory and deploy them (below):
+The workflow then offers the release on the **beta** channel (below).
 
-```sh
-gh release download v0.1.0 --dir release-0.1.0
-```
+## Publishing to Central
+
+`.github/workflows/publish.yml` uploads a GitHub release's bundles to Central
+and writes the channel's manifest.
+
+1. Pushing a tag publishes to **beta** by itself. Set Settings → Updates →
+   Channel to Beta on a test machine, update, and check it.
+2. To offer it to everyone: GitHub → Actions → **publish** → Run workflow, with
+   the tag (`v0.2.0`) and channel **stable**. Running it with **beta** publishes
+   an existing release again.
+
+Once, in the repository settings: add the secret `CENTRAL_PUBLISH_TOKEN`, the
+same value as the server's `APP_PUBLISH_TOKEN`. The server also needs
+`APP_UPDATE_PUBLIC_KEY`, the contents of `src-tauri/updater.pub`.
+
+The token cannot make members install anything the update key did not sign. A
+published bundle is never replaced and a channel never goes back a version.
 
 ## Windows: the former name
 
@@ -154,10 +168,11 @@ The result is in `src-tauri/target/app-releases/<version>/`. Its manifests list
 Linux only: copying them over a CI release of the same version removes Windows
 and macOS from the update channel.
 
-## Deploying
+## Deploying by hand
 
-Copy the bundles and `.sig` files first and the manifests **last**, so no app is
-ever pointed at a file that is not there yet. Keep older bundles until nothing
+For a server without publishing set up, or a local build. Copy the bundles and
+`.sig` files first and the manifests **last**, so no app is ever pointed at a
+file that is not there yet. Keep older bundles until nothing
 could still be downloading them.
 
 A channel with no manifest answers 404, which the app reports as "no release

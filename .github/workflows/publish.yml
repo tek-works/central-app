@@ -1,0 +1,60 @@
+# Put a release's update files on Central. The release workflow calls this for
+# the beta channel; run it by hand (Actions, publish, Run workflow) with
+# `stable` to offer a tried release to everyone. See docs/releasing.md.
+#
+# Secrets: CENTRAL_PUBLISH_TOKEN (required). Central takes only bundles signed
+# with the update key, which is not here.
+# Variables: TEKWORKS_API_BASE (optional).
+name: publish
+
+on:
+    workflow_call:
+        inputs:
+            tag:
+                type: string
+                required: true
+            channel:
+                type: string
+                required: true
+        secrets:
+            CENTRAL_PUBLISH_TOKEN:
+                required: false
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: The release's tag, e.g. v0.2.0
+                type: string
+                required: true
+            channel:
+                description: Who gets it
+                type: choice
+                options: [beta, stable]
+                default: beta
+
+permissions:
+    contents: read
+
+# One at a time, so two runs never send parts of one file at once.
+concurrency:
+    group: publish-to-central
+    cancel-in-progress: false
+
+jobs:
+    central:
+        runs-on: ubuntu-22.04
+        steps:
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+              with:
+                  persist-credentials: false
+
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+              with:
+                  node-version: 22
+
+            - name: Publish to Central
+              env:
+                  CENTRAL_PUBLISH_TOKEN: ${{ secrets.CENTRAL_PUBLISH_TOKEN }}
+                  TEKWORKS_API_BASE: ${{ vars.TEKWORKS_API_BASE }}
+                  TAG: ${{ inputs.tag }}
+                  CHANNEL: ${{ inputs.channel }}
+              run: node scripts/publish-release.mjs --tag "$TAG" --channel "$CHANNEL"

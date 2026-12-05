@@ -1,13 +1,14 @@
 # Cut a release from a v* tag: signed bundles for Linux, Windows and macOS, the
-# updater manifests, and a GitHub release holding all of them. Getting the files
-# onto the server is a manual copy. See docs/releasing.md.
+# updater manifests, and a GitHub release holding all of them, which is then
+# offered on Central's beta channel (publish.yml). See docs/releasing.md.
 #
 # The build jobs have no secret. Only the one step of the `sign` job that signs
 # sees the key, in a job that runs no build and no package's install script.
 #
 # Actions are pinned to commits; the comment is the tag the commit had.
 #
-# Secrets: TAURI_SIGNING_PRIVATE_KEY (required), TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+# Secrets: TAURI_SIGNING_PRIVATE_KEY (required), TAURI_SIGNING_PRIVATE_KEY_PASSWORD,
+# CENTRAL_PUBLISH_TOKEN (publish.yml).
 # Variables: TEKWORKS_API_BASE (optional).
 name: release
 
@@ -163,3 +164,13 @@ jobs:
                   (cd out && sha256sum * > ../SHA256SUMS)
                   gh release create "$GITHUB_REF_NAME" out/* SHA256SUMS \
                       --verify-tag --generate-notes "${flags[@]}"
+
+    # Beta only: stable is a run of `publish` by hand, once the release is tried.
+    central:
+        needs: publish
+        uses: ./.github/workflows/publish.yml
+        with:
+            tag: ${{ github.ref_name }}
+            channel: beta
+        secrets:
+            CENTRAL_PUBLISH_TOKEN: ${{ secrets.CENTRAL_PUBLISH_TOKEN }}
