@@ -6,6 +6,7 @@ import {
     appInfoSchema,
     articlePageSchema,
     articleSchema,
+    capturePromptSchema,
     catalogueToolDetailSchema,
     catalogueToolPageSchema,
     consoleOutputSchema,
@@ -15,6 +16,7 @@ import {
     installPlanSchema,
     toolEventSchema,
     toolSessionSchema,
+    toolSettingsSchema,
     toolSyncRequestSchema,
     authStatusSchema,
     consentPromptSchema,
@@ -35,6 +37,7 @@ import {
     type Settings,
     type SitePage,
     type ToolEvent,
+    type ToolSettings,
     type UpdateAuto,
     type UpdateProgress,
 } from './schemas'
@@ -106,7 +109,8 @@ export const ipc = {
     discoverOpenArticle: (slug: string) => call('discover_open_article', none, { slug }),
 
     toolsInstalled: () => call('tools_installed', installedToolsSchema),
-    toolsCheckUpdates: () => call('tools_check_updates', installedToolsSchema),
+    toolsCheckUpdates: (manual: boolean) =>
+        call('tools_check_updates', installedToolsSchema, { manual }),
     toolInstallPrepare: (toolId: string, version: string | null) =>
         call('tool_install_prepare', installPlanSchema, { toolId, version }),
     toolInstallConfirm: (planId: string, permissions: string[]) =>
@@ -118,7 +122,22 @@ export const ipc = {
         toolId: string
         deleteLocalData: boolean
         deleteWebData: boolean
+        removeCapture: boolean
     }) => call('tool_uninstall', installedToolsSchema, args),
+    toolSettingsGet: (toolId: string) =>
+        call('tool_settings_get', toolSettingsSchema, { toolId }),
+    toolSettingsSet: (
+        toolId: string,
+        patch: Partial<
+            Pick<ToolSettings, 'enabled' | 'background' | 'updates' | 'notifications'>
+        >
+    ) => call('tool_settings_set', toolSettingsSchema, { toolId, patch }),
+    toolEngineRestart: (toolId: string) => call('tool_engine_restart', none, { toolId }),
+    toolCapturePrompt: (toolId: string) =>
+        call('tool_capture_prompt', capturePromptSchema, { toolId }),
+    toolCaptureApply: (toolId: string, action: 'setup' | 'remove') =>
+        call('tool_capture_apply', none, { toolId, action }),
+    toolOpenNpcap: () => call('tool_open_npcap', none),
     toolOpen: (toolId: string) => call('tool_open', toolSessionSchema, { toolId }),
     toolClose: (sessionId: string) => call('tool_close', none, { sessionId }),
     /** The result is whatever the method returns; it only goes back to the frame. */
@@ -156,6 +175,10 @@ export const events = {
         subscribe('tool-monitors-changed', z.unknown(), () => on()),
     toolEvent: (on: (event: ToolEvent) => void) =>
         subscribe('tool-event', toolEventSchema, on),
+    toolCaptureRequest: (on: (request: { toolId: string }) => void) =>
+        subscribe('tool-capture-request', toolSyncRequestSchema, on),
+    toolEngineChanged: (on: (request: { toolId: string }) => void) =>
+        subscribe('tool-engine-changed', toolSyncRequestSchema, on),
     toolSyncRequest: (on: (request: { toolId: string }) => void) =>
         subscribe('tool-sync-request', toolSyncRequestSchema, on),
     updateProgress: (on: (progress: UpdateProgress) => void) =>

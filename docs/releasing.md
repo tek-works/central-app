@@ -14,6 +14,32 @@ there.
 | `latest.json` | stable channel (not written for pre-releases) |
 | `latest-beta.json` | beta channel (written for every release) |
 
+## The Linux installer
+
+`scripts/install.sh` installs, updates and uninstalls from this repository's
+GitHub releases:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tek-works/central-app/main/scripts/install.sh | sh
+```
+
+It takes the `.deb` on Debian and its relatives and the AppImage (under
+`~/.local`) elsewhere, checks `SHA256SUMS` and, with `minisign` installed, the
+signature and its signed file name and version. It sets up a daily systemd timer
+(the user's own for the AppImage, a root one for the `.deb`) that updates to the
+latest release, never downgrading, and only with a good signature; without
+`minisign` there is no timer.
+
+So a published GitHub release (not a draft or pre-release) reaches these
+installs within a day, whether or not it has been deployed to the server. The
+app's own updater still asks the server (below), which is separate. The
+installer needs release 0.2.0 or newer, whose files have the names below; only
+`x86_64` is built.
+
+`scripts/test-install.sh` tests it in a temporary `HOME` against a local release
+server (needs `minisign`, `python3` and `npm ci`). Changing the release key means
+changing it in the script too.
+
 ## The signing key
 
 The app installs an update only if it is signed by the private half of

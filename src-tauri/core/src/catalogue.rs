@@ -67,6 +67,9 @@ pub struct Detail {
     pub description: String,
     #[serde(default)]
     pub versions: Vec<Version>,
+    /// Versions taken back after they were published. Absent: none.
+    #[serde(default, rename = "withdrawnVersions")]
+    pub withdrawn_versions: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

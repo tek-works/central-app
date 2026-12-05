@@ -5,15 +5,21 @@
  *   offline    the catalogue cannot be reached     nocatalogue  it is empty
  *   dev        debug build: developer folder      syncreq      the tool asks for web sync
  *   leave      the tool navigates its frame away
+ * Engines (with `installed`, which includes Traffic Watch and its engine):
+ *   capture    capture setup is in place    outdated   ... for an earlier version
+ *   capturereq the tool asks for the setup  crashed    its engine cannot run
+ *   npcap      the Windows capture prompt
  */
 import { emit } from '@tauri-apps/api/event'
 
 import type {
     Article,
+    CapturePrompt,
     CatalogueToolDetail,
     InstalledTool,
     InstallPlan,
     PermissionInfo,
+    ToolSettings,
 } from '../lib/ipc/schemas'
 
 const WORDS: Record<string, [string, string]> = {
@@ -31,6 +37,14 @@ const WORDS: Record<string, [string, string]> = {
         'Run scheduled checks while TekWorks Central is running.',
     ],
     'files.save': ['Offer files to save', 'Ask you where to save a file it made.'],
+    engine: [
+        'Run a program on this computer, outside the sandbox',
+        'Runs its own program as you. It can read and change your files and use the network like any program you start.',
+    ],
+    'hosted.monitors': [
+        'Create hosted monitors',
+        'Create monitors that TekWorks’ servers run for you, and see, change and delete the hosted monitors of your account.',
+    ],
 }
 const perms = (...ids: string[]): PermissionInfo[] =>
     ids.map((id) => ({
@@ -73,9 +87,21 @@ type Seed = {
     hasRepo?: boolean
     minAppVersion?: string
     category?: string
+    /** It brings a program that can capture packets. */
+    engine?: boolean
 }
 
 const SEEDS: Seed[] = [
+    {
+        id: 'traffic-watch',
+        category: 'network/monitoring',
+        name: 'Traffic Watch',
+        summary: 'See what this computer talks to, and watch your hosts.',
+        version: '1.1.0',
+        permissions: perms('engine', 'notifications', 'hosted.monitors'),
+        hasRepo: true,
+        engine: true,
+    },
     {
         id: 'uptime-check',
         category: 'network/monitoring',
@@ -198,12 +224,19 @@ export function toolCommands(
         dev: false,
         monitors: seed.id === 'uptime-check' ? 3 : 0,
         category: seed.category ?? null,
+        engine: seed.engine ?? false,
+        captureSetup: !!seed.engine && (has('capture') || has('outdated')),
+        captureCopy:
+            !!seed.engine && (has('capture') || has('outdated'))
+                ? `/usr/local/lib/tekworks/engines/1000/${seed.id}/engine`
+                : null,
     })
     const seed = (id: unknown) =>
         SEEDS.find((other) => other.id === id) ?? fail('not_found', 'No such tool.')
 
     let installed: InstalledTool[] = has('installed')
         ? [
+              installedFrom(seed('traffic-watch'), '1.0.0'),
               installedFrom(seed('uptime-check'), '1.2.0'),
               installedFrom(seed('dns-lookup')),
               installedFrom(seed('cert-watch')),
@@ -262,6 +295,87 @@ export function toolCommands(
         }
     }
 
+    const stored = new Map<
+        string,
+        Pick<ToolSettings, 'background' | 'updates' | 'notifications'>
+    >()
+    const settings = (toolId: string): ToolSettings => {
+        const tool =
+            installed.find((other) => other.id === toolId) ??
+            fail('not_found', 'That tool is not installed.')
+        const mine = stored.get(toolId) ?? {
+            background: false,
+            updates: 'notify' as const,
+            notifications: true,
+        }
+        const running = tool.enabled && !has('crashed')
+        return {
+            toolId,
+            enabled: tool.enabled,
+            ...mine,
+            engine: tool.engine
+                ? {
+                      supported: true,
+                      state: !tool.enabled
+                          ? 'stopped'
+                          : has('crashed')
+                            ? 'failed'
+                            : 'running',
+                      version: running ? tool.version : null,
+                      error: has('crashed')
+                          ? 'The engine stopped while starting: cannot open the database'
+                          : null,
+                      capture: {
+                          offered: true,
+                          available: running ? true : null,
+                          granted: running ? has('capture') : null,
+                          detail:
+                              running && !has('capture')
+                                  ? 'No permission to open interfaces.'
+                                  : '',
+                          setup: has('npcap')
+                              ? 'manual'
+                              : !tool.captureSetup
+                                ? 'none'
+                                : has('outdated')
+                                  ? 'outdated'
+                                  : 'current',
+                      },
+                  }
+                : null,
+            repository: tool.engine ? 'example/traffic-watch' : null,
+            updateVersion: tool.updateVersion,
+            checkedAt: tool.engine ? ago(0.1) : null,
+        }
+    }
+    const capturePrompt = (): CapturePrompt =>
+        has('npcap')
+            ? {
+                  platform: 'windows',
+                  title: 'Let Traffic Watch capture packets',
+                  changes: [
+                      'Packet capture on Windows needs the Npcap driver, which you install yourself.',
+                      'The app does not install or change anything.',
+                  ],
+                  undo: 'Uninstall Npcap from Windows settings.',
+                  canRun: false,
+                  link: 'https://npcap.com/',
+                  installed: false,
+              }
+            : {
+                  platform: 'linux',
+                  title: 'Let Traffic Watch capture packets',
+                  changes: [
+                      'Copies the tool’s engine to /usr/local/lib/tekworks/engines/1000/traffic-watch/engine, owned by root and runnable only by you.',
+                      'Gives that copy one capability, cap_net_raw: it may capture and craft network packets. It does not run as root and cannot change the network’s settings.',
+                      'Your system asks for an administrator password. After the tool is updated, this must be done again.',
+                  ],
+                  undo: '"Remove capture setup" in the tool’s settings deletes the copy.',
+                  canRun: true,
+                  link: null,
+                  installed: null,
+              }
+
     const reach = () => {
         if (has('offline')) fail('network', 'Could not reach TekWorks.')
     }
@@ -308,6 +422,7 @@ export function toolCommands(
             ],
             webSupport: item.id === 'uptime-check',
             category: item.category ?? null,
+            engine: item.engine ? { size: 4_800_000, capture: true, isNew: !mine } : null,
         }
         plans.set(next.planId, next)
         return next
@@ -400,7 +515,63 @@ export function toolCommands(
                 )
             return changed()
         },
+        tool_settings_get: (args) => settings(String(args.toolId)),
+        tool_settings_set: (args) => {
+            const toolId = String(args.toolId)
+            const patch = args.patch as Partial<ToolSettings>
+            const now = settings(toolId)
+            stored.set(toolId, {
+                background: patch.background ?? now.background,
+                updates: patch.updates ?? now.updates,
+                notifications: patch.notifications ?? now.notifications,
+            })
+            if (patch.enabled !== undefined) {
+                installed = installed.map((tool) =>
+                    tool.id === toolId
+                        ? {
+                              ...tool,
+                              enabled: patch.enabled === true,
+                              disabledReason: patch.enabled ? null : 'member',
+                          }
+                        : tool
+                )
+                void emit('tools-changed')
+            }
+            return settings(toolId)
+        },
+        tool_engine_restart: (args) => {
+            setTimeout(
+                () => void emit('tool-engine-changed', { toolId: args.toolId }),
+                300
+            )
+            return null
+        },
+        tool_capture_prompt: capturePrompt,
+        tool_capture_apply: async (args) => {
+            await new Promise((resolve) => setTimeout(resolve, 600))
+            installed = installed.map((tool) =>
+                tool.id === args.toolId
+                    ? {
+                          ...tool,
+                          captureSetup: args.action === 'setup',
+                          captureCopy:
+                              args.action === 'setup'
+                                  ? `/usr/local/lib/tekworks/engines/1000/${tool.id}/engine`
+                                  : null,
+                      }
+                    : tool
+            )
+            void emit('tools-changed')
+            return null
+        },
+        tool_open_npcap: () => null,
         tool_open: (args) => {
+            if (has('capturereq')) {
+                setTimeout(
+                    () => void emit('tool-capture-request', { toolId: args.toolId }),
+                    800
+                )
+            }
             if (has('syncreq')) {
                 setTimeout(
                     () => void emit('tool-sync-request', { toolId: args.toolId }),
@@ -417,6 +588,19 @@ export function toolCommands(
         tool_call: (args) => {
             if (args.method === 'app.info') return { version: '0.1.0', platform: 'linux' }
             if (args.method === 'storage.kv.set') return null
+            if (args.method === 'engine.status') {
+                return {
+                    state: 'running',
+                    version: '1.0.0',
+                    error: null,
+                    background: false,
+                    capture: { available: true, granted: false, detail: '' },
+                }
+            }
+            if (args.method === 'hosted.list') {
+                if (!signedIn()) fail('signed_out', 'Sign in to use hosted monitors.')
+                return { monitors: [], limit: 3, used: 0, minIntervalSec: 300 }
+            }
             return fail('permission_denied', 'The mock does not do that.')
         },
         dev_tool_load: () =>

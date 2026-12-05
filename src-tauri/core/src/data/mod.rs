@@ -89,6 +89,18 @@ pub fn database_path(data_dir: &Path, base: &str) -> PathBuf {
     })
 }
 
+/// An alert to list.
+pub struct Alert<'a> {
+    pub id: &'a str,
+    /// Unix milliseconds.
+    pub time: i64,
+    pub severity: Severity,
+    pub title: &'a str,
+    pub message: &'a str,
+    /// Also an OS notification, unless the tool is muted.
+    pub desktop: bool,
+}
+
 /// A tool's own namespace. Every statement is bound to its id.
 pub struct ToolStore<'a> {
     hub: &'a Hub,
@@ -431,6 +443,15 @@ impl Hub {
         self.emit(Event::Notifications);
 
         Ok(())
+    }
+
+    /// Whether the member turned a tool's notifications off.
+    pub fn muted(&self, tool: &str) -> bool {
+        self.db()
+            .query_row("SELECT muted FROM tools WHERE id = ?1", [tool], |r| {
+                r.get(0)
+            })
+            .unwrap_or(false)
     }
 
     fn web_muted(db: &Connection) -> AppResult<bool> {
@@ -952,6 +973,46 @@ impl ToolStore<'_> {
     /// Raise an alert: listed, popped up unless muted, and queued for the
     /// website only if the member turned that on. The tool decides when.
     pub fn alert(&self, severity: Severity, title: &str, message: &str) -> AppResult<()> {
+        self.raise(Alert {
+            id: &uuid::Uuid::new_v4().to_string(),
+            time: self.hub.now(),
+            severity,
+            title,
+            message,
+            desktop: true,
+        })
+    }
+
+    /// An alert from the tool's engine, which names it: one sent again is
+    /// listed once.
+    pub fn engine_alert(&self, alert: Alert<'_>) -> AppResult<()> {
+        let id = uuid::Uuid::try_parse(alert.id)
+            .map_err(|_| AppError::invalid("An alert id is a UUID."))?
+            .to_string();
+        let now = self.hub.now();
+        let time =
+            if (now - NOTIFICATION_DAYS * DAY_MS..=now + CONSENT_SLACK_MS).contains(&alert.time) {
+                alert.time
+            } else {
+                now
+            };
+
+        self.raise(Alert {
+            id: &id,
+            time,
+            ..alert
+        })
+    }
+
+    fn raise(&self, alert: Alert<'_>) -> AppResult<()> {
+        let Alert {
+            id,
+            time,
+            severity,
+            title,
+            message,
+            desktop,
+        } = alert;
         let title: String = title
             .trim()
             .chars()
@@ -963,26 +1024,30 @@ impl ToolStore<'_> {
             return Err(AppError::invalid("An alert needs a title."));
         }
 
-        let now = self.hub.now();
-        let id = uuid::Uuid::new_v4().to_string();
         let account = self.hub.api.account_id();
         let muted = {
             let mut db = self.hub.db();
             let tx = db.transaction()?;
 
-            tx.execute(
-                "INSERT INTO notifications
+            let added = tx.execute(
+                "INSERT OR IGNORE INTO notifications
                    (source, account, id, created, category, severity, title, body, tool_id)
                  VALUES ('local', '', ?1, ?2, 'tool', ?3, ?4, ?5, ?6)",
-                params![id, now, severity.as_str(), title, message, self.id()],
+                params![id, time, severity.as_str(), title, message, self.id()],
             )?;
+            if added == 0 {
+                return Ok(());
+            }
 
             if let Some(account) = account
                 && let Some(consent) = consent_of(&tx, &account, self.id())?
                 && consent.allows(ALERTS, self.declaration.declaration_version)
+                && consent
+                    .consented_at
+                    .is_some_and(|at| time >= at - CONSENT_SLACK_MS)
             {
                 let payload = json!({
-                    "id": id, "time": iso(now), "severity": severity.as_str(),
+                    "id": id, "time": iso(time), "severity": severity.as_str(),
                     "title": title, "message": message,
                 });
                 enqueue(
@@ -991,7 +1056,7 @@ impl ToolStore<'_> {
                     self.id(),
                     ALERTS,
                     self.declaration.declaration_version,
-                    now,
+                    time,
                     &payload,
                 )?;
             }
@@ -1004,13 +1069,83 @@ impl ToolStore<'_> {
             muted
         };
 
-        if !muted && self.hub.popup_allowed(self.id()) {
+        if desktop && !muted && self.hub.popup_allowed(self.id()) {
             self.hub.emit(Event::Popup {
                 title: format!("{}: {title}", self.declaration.name),
                 body: message,
             });
         }
         self.hub.emit(Event::Notifications);
+
+        Ok(())
+    }
+
+    /// The data types, other than alerts, the signed-in member sends to the
+    /// website.
+    pub fn consented_types(&self) -> AppResult<Vec<String>> {
+        let Some(account) = self.hub.api.account_id() else {
+            return Ok(Vec::new());
+        };
+        let consent = consent_of(&self.hub.db(), &account, self.id())?;
+
+        Ok(consent.map_or_else(Vec::new, |consent| {
+            self.declaration
+                .data_types
+                .iter()
+                .filter(|t| t.syncable)
+                .filter(|t| consent.allows(&t.id, self.declaration.declaration_version))
+                .map(|t| t.id.clone())
+                .collect()
+        }))
+    }
+
+    /// Records an engine holds for the website. They go into the same queue as
+    /// a tool's own, under the same consent, and nothing is stored here. A
+    /// record that is not one is dropped, so it cannot block the rest.
+    pub fn enqueue_records(&self, data_type: &str, records: &[Value]) -> AppResult<()> {
+        let Some(account) = self.hub.api.account_id() else {
+            return Ok(());
+        };
+        let version = self.declaration.declaration_version;
+        let mut db = self.hub.db();
+        let tx = db.transaction()?;
+        let Some(consent) = consent_of(&tx, &account, self.id())? else {
+            return Ok(());
+        };
+        let Some(since) = consent.consented_at.filter(|_| {
+            consent.allows(data_type, version)
+                && self
+                    .declaration
+                    .data_types
+                    .iter()
+                    .any(|t| t.id == data_type && t.syncable)
+        }) else {
+            return Ok(());
+        };
+
+        for record in records {
+            let id = record["id"]
+                .as_str()
+                .and_then(|id| uuid::Uuid::try_parse(id).ok());
+            let time = record["time"].as_str().and_then(parse_iso);
+            let series = record["series"].as_str().unwrap_or("");
+            let data = &record["data"];
+            let (Some(id), Some(time)) = (id, time) else {
+                continue;
+            };
+            if series.chars().count() > MAX_SERIES
+                || !data.is_object()
+                || data.to_string().len() > MAX_RECORD_BYTES
+                || time < since - CONSENT_SLACK_MS
+            {
+                continue;
+            }
+            let payload = json!({
+                "id": id.to_string(), "time": iso(time), "series": series, "data": data,
+            });
+            enqueue(&tx, &account, self.id(), data_type, version, time, &payload)?;
+        }
+        tx.commit()?;
 
         Ok(())
     }

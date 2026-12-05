@@ -46,11 +46,21 @@ export function UninstallDialog({
     tool: InstalledTool
     busy: boolean
     error: string | null
-    onConfirm: (choice: { deleteLocalData: boolean; deleteWebData: boolean }) => void
+    onConfirm: (choice: {
+        deleteLocalData: boolean
+        deleteWebData: boolean
+        removeCapture: boolean
+    }) => void
     onCancel: () => void
 }) {
     const [local, setLocal] = useState(false)
     const [web, setWeb] = useState(false)
+    // No copy of its own: the setup is the whole computer's (macOS), which
+    // other tools and programs may rely on.
+    const shared = tool.captureSetup && tool.captureCopy === null
+    // A copy of this tool's own is chosen to begin with: rights left behind
+    // serve nothing.
+    const [capture, setCapture] = useState(tool.captureCopy !== null)
     const overview = useOverview().data
     const data = overview?.tools.find((other) => other.id === tool.id)
     const signedIn = !!overview?.accountId
@@ -66,7 +76,11 @@ export function UninstallDialog({
                         variant="danger"
                         busy={busy}
                         onClick={() =>
-                            onConfirm({ deleteLocalData: local, deleteWebData: web })
+                            onConfirm({
+                                deleteLocalData: local,
+                                deleteWebData: web,
+                                removeCapture: capture,
+                            })
                         }
                     >
                         Uninstall
@@ -110,6 +124,28 @@ export function UninstallDialog({
                         </Choice>
                     </div>
                 </>
+            )}
+            {tool.captureSetup && (
+                <div className="rounded-lg border border-border">
+                    <Choice
+                        checked={capture}
+                        onChange={setCapture}
+                        title="Remove the packet capture setup"
+                    >
+                        {shared
+                            ? 'This is for the whole Mac: every tool and program that relied on it stops capturing. Your system asks for an administrator password.'
+                            : 'Your system asks for an administrator password.'}
+                    </Choice>
+                </div>
+            )}
+            {!capture && tool.captureCopy !== null && (
+                <p className="text-xs text-fg-muted">
+                    The copy keeps its capture rights. After uninstalling, only an
+                    administrator can remove it:{' '}
+                    <code className="font-mono break-all selectable">
+                        sudo rm "{tool.captureCopy}"
+                    </code>
+                </p>
             )}
             {error && <Notice tone="danger">{error}</Notice>}
         </Modal>

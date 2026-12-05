@@ -31,7 +31,8 @@ const REPORT_AT: usize = 2000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Hit(pub u16, pub Reason, pub Option<u64>);
 
-/// A token bucket that makes its caller wait rather than refusing.
+/// A token bucket that makes its caller wait rather than refusing. Starts with
+/// `burst` tokens and gains `per_second`; both are for [`Job::pace`].
 pub struct Pace {
     tokens: f64,
     at: Instant,
@@ -82,11 +83,13 @@ async fn turn(
     }
 }
 
+/// One scan. Needs a Tokio runtime with time and I/O enabled.
 pub struct Job {
     pub address: IpAddr,
     /// In the order to try them, without duplicates.
     pub ports: Vec<u16>,
     pub timeout: Duration,
+    /// Connects open at once; share it between scans to bound them together.
     pub places: Arc<Semaphore>,
     pub pace: Arc<std::sync::Mutex<Pace>>,
 }

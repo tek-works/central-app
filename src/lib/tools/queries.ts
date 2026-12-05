@@ -57,7 +57,7 @@ export function useToolEvents() {
     // what is installed keeps working.
     const checked = useQuery({
         queryKey: ['tools', 'check', user?.id ?? null],
-        queryFn: ipc.toolsCheckUpdates,
+        queryFn: () => ipc.toolsCheckUpdates(false),
         staleTime: Infinity,
         gcTime: Infinity,
     })
@@ -66,6 +66,26 @@ export function useToolEvents() {
         // Only a new answer, not a new function.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [checked.data])
+}
+
+export const toolSettingsKey = (toolId: string) => ['tools', 'settings', toolId]
+
+/** Read again whenever the engine starts, stops or fails. */
+export function useToolSettings(toolId: string, enabled = true) {
+    const client = useQueryClient()
+    useEffect(
+        () =>
+            events.toolEngineChanged((changed) => {
+                if (changed.toolId !== toolId) return
+                void client.invalidateQueries({ queryKey: toolSettingsKey(toolId) })
+            }),
+        [client, toolId]
+    )
+    return useQuery({
+        queryKey: toolSettingsKey(toolId),
+        queryFn: () => ipc.toolSettingsGet(toolId),
+        enabled,
+    })
 }
 
 export function useDiscoverTools(query: string | null) {

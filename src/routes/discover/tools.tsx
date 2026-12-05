@@ -205,7 +205,10 @@ function InstalledRow({
 function Installed() {
     const list = useInstalledTools()
     const changed = useToolsChanged()
-    const check = useMutation({ mutationFn: ipc.toolsCheckUpdates, onSuccess: changed })
+    const check = useMutation({
+        mutationFn: () => ipc.toolsCheckUpdates(true),
+        onSuccess: changed,
+    })
 
     if (!list.data) {
         return list.isError ? (

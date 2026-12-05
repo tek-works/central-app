@@ -31,6 +31,14 @@ export const TOOL_METHODS: ReadonlySet<string> = new Set([
     'files.save',
     'sync.status',
     'sync.request',
+    'engine.status',
+    'engine.call',
+    'engine.restart',
+    'engine.captureSetup',
+    'hosted.list',
+    'hosted.put',
+    'hosted.delete',
+    'hosted.results',
 ])
 
 export const LIMITS = {
@@ -42,7 +50,8 @@ export const LIMITS = {
     idLength: 128,
 } as const
 
-export type AppEvent = 'theme' | 'monitor-result' | 'scan-progress' | 'visibility'
+export type AppEvent =
+    'theme' | 'monitor-result' | 'scan-progress' | 'engine-event' | 'visibility'
 
 type Id = string | number
 

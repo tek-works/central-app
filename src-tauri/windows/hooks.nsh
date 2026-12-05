@@ -94,6 +94,43 @@
   Pop $R0
 !macroend
 
+; Delete the "TekWorks engine <tool>" values that start this installation
+; (engine/system.rs writes them). A running engine stays until sign-out.
+!macro TW_REMOVE_ENGINE_VALUES
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  StrCpy $R6 0
+  ${Do}
+    ClearErrors
+    EnumRegValue $R1 HKCU "${TW_RUN_KEY}" $R6
+    ${If} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+    StrCpy $R2 $R1 16
+    StrCpy $R3 0
+    ${If} $R2 == "TekWorks engine "
+      ReadRegStr $R2 HKCU "${TW_RUN_KEY}" "$R1"
+      !insertmacro TW_STARTS "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${EndIf}
+    ${If} $R3 = 1
+      ; The values after it move down: look at the same index again.
+      DeleteRegValue HKCU "${TW_RUN_KEY}" "$R1"
+    ${Else}
+      IntOp $R6 $R6 + 1
+    ${EndIf}
+  ${Loop}
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+!macroend
+
 ; The template removes the start-on-login value named for the product, which is
 ; not the name the app writes.
 !macro NSIS_HOOK_POSTUNINSTALL
@@ -111,5 +148,8 @@
     Pop $R4
     Pop $R3
     Pop $R2
+
+    ; Engines set to run in the background start through this program.
+    !insertmacro TW_REMOVE_ENGINE_VALUES
   ${EndIf}
 !macroend

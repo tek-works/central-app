@@ -34,7 +34,9 @@ export function InstallDialog({
             onCancel={onCancel}
             footer={
                 <>
-                    <Button onClick={onCancel}>Cancel</Button>
+                    <Button disabled={busy} onClick={onCancel}>
+                        Cancel
+                    </Button>
                     <Button variant="primary" busy={busy} onClick={onApprove}>
                         {plan.permissions.length
                             ? `Allow and ${verb.toLowerCase()}`
@@ -61,6 +63,16 @@ export function InstallDialog({
                         Tools › {categoryPath(plan.category)}
                     </span>
                 </p>
+            )}
+
+            {plan.engine && (
+                <Notice tone="warning">
+                    This tool runs a program on this computer, outside the sandbox: it can
+                    do anything you can. Install it only if you trust its author.
+                    {plan.engine.size > 0 &&
+                        ` The program is another ${formatBytes(plan.engine.size)} to download.`}
+                    {update && plan.engine.isNew && ' The installed version had none.'}
+                </Notice>
             )}
 
             {plan.addon && (

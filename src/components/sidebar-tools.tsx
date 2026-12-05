@@ -17,6 +17,7 @@ function ToolItem({ tool, collapsed }: { tool: InstalledTool; collapsed: boolean
             label={tool.name}
             hint={categoryPath(tool.category)}
             dimmed={!tool.enabled}
+            update={tool.updateVersion !== null}
             collapsed={collapsed}
         />
     )

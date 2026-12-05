@@ -166,11 +166,30 @@
             remove: (id) => call("monitors.remove", { id }),
         },
         files: { save: (file) => call("files.save", file) },
+        /** The tool's own native program. Needs the `engine` permission. */
+        engine: {
+            status: () => call("engine.status"),
+            call: (method, params) => call("engine.call", { method, params }),
+            /** One of the engine's events. Returns a function that stops listening. */
+            on: (event, listener) =>
+                tw.on("engine-event", (message) => {
+                    if (message?.event === event) listener(message.data);
+                }),
+            restart: () => call("engine.restart"),
+            captureSetup: () => call("engine.captureSetup"),
+        },
+        /** Monitors TekWorks' servers run. Needs the `hosted.monitors` permission. */
+        hosted: {
+            list: () => call("hosted.list"),
+            put: (monitor) => call("hosted.put", { monitor }),
+            delete: (id) => call("hosted.delete", { id }),
+            results: (id, range) => call("hosted.results", { ...range, id }),
+        },
         sync: {
             status: () => call("sync.status"),
             request: () => call("sync.request"),
         },
-        /** `theme`, `visibility`, `monitor-result`, `scan-progress`. Returns a function that stops listening. */
+        /** `theme`, `visibility`, `monitor-result`, `scan-progress`, `engine-event`. Returns a function that stops listening. */
         on(event, listener) {
             if (!listeners.has(event)) listeners.set(event, new Set());
             listeners.get(event).add(listener);

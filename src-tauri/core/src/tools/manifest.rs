@@ -1,6 +1,6 @@
 //! `tool.json` and the permissions it may ask for. See docs/tools-contract.md.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -68,6 +68,102 @@ pub struct Addon {
     pub uses: Vec<String>,
 }
 
+/// One published engine binary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetAsset {
+    pub asset: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// The native program that belongs to a tool. See docs/engine-contract.md.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineDecl {
+    pub protocol: u32,
+    /// Offers the optional capture setup.
+    pub capture: bool,
+    pub targets: BTreeMap<String, TargetAsset>,
+}
+
+pub const TARGETS: [&str; 5] = [
+    "linux-x86_64",
+    "linux-aarch64",
+    "windows-x86_64",
+    "macos-x86_64",
+    "macos-aarch64",
+];
+pub const MAX_ENGINE_BYTES: u64 = 64 * 1024 * 1024;
+pub const ENGINE_PROTOCOL: u32 = 1;
+
+/// This computer's target, if engines are built for it at all.
+pub fn current_target() -> Option<&'static str> {
+    let wanted = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+
+    TARGETS.into_iter().find(|t| *t == wanted)
+}
+
+/// `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, and a name every system can hold.
+pub fn valid_asset(name: &str) -> bool {
+    (1..=128).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !name.ends_with('.')
+}
+
+/// GitHub's `owner/name`. It becomes part of download addresses.
+pub fn valid_repository(value: &str) -> bool {
+    let Some((owner, name)) = value.split_once('/') else {
+        return false;
+    };
+    let owner_ok = (1..=39).contains(&owner.len())
+        && !owner.starts_with('-')
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let name_ok = (1..=100).contains(&name.len())
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+
+    owner_ok && name_ok
+}
+
+impl EngineDecl {
+    fn validate(&self) -> AppResult<()> {
+        if self.protocol != ENGINE_PROTOCOL {
+            return Err(AppError::new(
+                "incompatible",
+                "This tool needs a newer version of TekWorks Central.",
+            ));
+        }
+        let sha =
+            |s: &str| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if self.targets.is_empty()
+            || !self.targets.iter().all(|(target, a)| {
+                TARGETS.contains(&target.as_str())
+                    && valid_asset(&a.asset)
+                    && sha(&a.sha256)
+                    && (1..=MAX_ENGINE_BYTES).contains(&a.size)
+            })
+        {
+            return Err(bad("bad engine targets"));
+        }
+
+        Ok(())
+    }
+
+    /// The binary for this computer.
+    pub fn here(&self) -> Option<&TargetAsset> {
+        self.targets.get(current_target()?)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Manifest {
@@ -90,6 +186,11 @@ pub struct Manifest {
     pub extension_points: Vec<ExtensionPoint>,
     #[serde(default)]
     pub addon: Option<Addon>,
+    /// `owner/name` on GitHub: where updates are also looked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<EngineDecl>,
 }
 
 fn text(value: &str, max: usize) -> bool {
@@ -159,6 +260,28 @@ impl Manifest {
         let mut permissions = BTreeSet::new();
         if !self.permissions.iter().all(|p| permissions.insert(p)) {
             return Err(bad("a permission is listed twice"));
+        }
+
+        if self
+            .repository
+            .as_deref()
+            .is_some_and(|r| !valid_repository(r))
+        {
+            return Err(bad("repository is `owner/name`"));
+        }
+        if self.engine.is_some() != self.permissions.contains(&Permission::Engine) {
+            return Err(bad(
+                "the engine permission goes with `engine`, and only with it",
+            ));
+        }
+        if let Some(engine) = &self.engine {
+            if self.addon.is_some() {
+                return Err(bad("an add-on has no engine"));
+            }
+            if self.repository.is_none() {
+                return Err(bad("a tool with an engine names its repository"));
+            }
+            engine.validate()?;
         }
 
         if self.data.declaration_version == 0 {

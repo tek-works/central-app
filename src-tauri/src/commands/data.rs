@@ -24,8 +24,9 @@ pub fn data_set_retention(
 }
 
 #[tauri::command]
-pub fn data_delete_local(state: State<'_, AppState>, tool_id: String) -> AppResult<Overview> {
+pub async fn data_delete_local(state: State<'_, AppState>, tool_id: String) -> AppResult<Overview> {
     state.hub.delete_local(&tool_id)?;
+    state.tools.delete_engine_data(&tool_id).await?;
     state.audit.info(format!("Deleted local data of {tool_id}"));
     state.hub.overview()
 }

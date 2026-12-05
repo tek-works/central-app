@@ -21,6 +21,15 @@ export function disabledText(tool: InstalledTool): string | null {
     }
 }
 
+/** What a tool's engine is doing, for people. */
+export const ENGINE_STATES = {
+    starting: 'Starting',
+    running: 'Running',
+    stopped: 'Stopped',
+    unsupported: 'Not available for this system',
+    failed: 'Could not run',
+} as const
+
 /** Why the catalogue's latest version cannot be installed or updated to. */
 export function installBlock(tool: CatalogueTool, signedIn: boolean): string | null {
     if (!tool.compatible) {

@@ -173,7 +173,8 @@ pub fn run() {
 
             tauri::async_runtime::spawn(data_cycle(handle.clone()));
             tauri::async_runtime::spawn(monitor_cycle(handle.clone()));
-            tauri::async_runtime::spawn(access_cycle(handle.clone()));
+            tauri::async_runtime::spawn(tool_update_cycle(handle.clone()));
+            tauri::async_runtime::spawn(engine_cycle(handle.clone()));
 
             #[cfg(feature = "frame-probe")]
             probe::start(&handle)?;
@@ -232,6 +233,12 @@ pub fn run() {
             commands::tools::tool_install_cancel,
             commands::tools::tool_set_enabled,
             commands::tools::tool_uninstall,
+            commands::tools::tool_settings_get,
+            commands::tools::tool_settings_set,
+            commands::tools::tool_engine_restart,
+            commands::tools::tool_capture_prompt,
+            commands::tools::tool_capture_apply,
+            commands::tools::tool_open_npcap,
             commands::tools::tool_open,
             commands::tools::tool_close,
             commands::tools::tool_call,
@@ -269,20 +276,58 @@ async fn monitor_cycle(app: tauri::AppHandle) {
     }
 }
 
-/// Whether premium tools are still the member's to use, now and then.
-async fn access_cycle(app: tauri::AppHandle) {
-    tokio::time::sleep(Duration::from_secs(30)).await;
+/// Installed tools' updates, and whether premium tools are still the member's
+/// to use: at start, then now and then.
+async fn tool_update_cycle(app: tauri::AppHandle) {
+    tokio::time::sleep(Duration::from_secs(20)).await;
 
     loop {
         let state = app.state::<AppState>();
         let tools = state.tools.clone();
-        if tools.has_premium()
-            && state.api.status().signed_in
-            && let Err(e) = state::watching_auth(&app, &state, tools.check_updates()).await
+        if !tools.list().is_empty()
+            && let Err(e) = state::watching_auth(&app, &state, tools.check_updates(false)).await
         {
-            tracing::warn!("tool access check: {e}");
+            tracing::warn!("tool update check: {e}");
         }
         tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
+    }
+}
+
+/// Starts the engines of installed tools, then passes on to web sync what they
+/// queue. Engines left running in the foreground exit with the app: their
+/// stdin closes.
+async fn engine_cycle(app: tauri::AppHandle) {
+    let tools = app.state::<AppState>().tools.clone();
+    #[cfg(debug_assertions)]
+    dev_tools(&app).await;
+    tools.start_engines().await;
+
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        tools.drain_engines().await;
+    }
+}
+
+/// Debug builds only: `TEKWORKS_DEV_TOOLS` lists unpacked tool folders (like
+/// `PATH`) to load and approve at start, without the folder picker.
+#[cfg(debug_assertions)]
+async fn dev_tools(app: &tauri::AppHandle) {
+    let Some(folders) = std::env::var_os("TEKWORKS_DEV_TOOLS") else {
+        return;
+    };
+    let tools = app.state::<AppState>().tools.clone();
+    for folder in std::env::split_paths(&folders) {
+        let loaded = match tools.prepare_dev(&folder) {
+            Ok(plan) => {
+                let permissions: Vec<_> = plan.permissions.iter().map(|p| p.id).collect();
+                tools.confirm(&plan.plan_id, &permissions).await.map(|_| ())
+            }
+            Err(e) => Err(e),
+        };
+        match loaded {
+            Ok(()) => tracing::info!("loaded {}", folder.display()),
+            Err(e) => tracing::error!("could not load {}: {e}", folder.display()),
+        }
     }
 }
 
@@ -335,4 +380,19 @@ fn register_deep_links(app: &tauri::AppHandle) {
         window::show(&handle);
         let _ = handle.emit("deep-link", ());
     });
+}
+
+/// The Windows login item of a background engine: check the file the app wrote,
+/// start what it names, and exit. Never opens a window.
+#[cfg(windows)]
+pub fn start_engine(launch_file: &std::path::Path) -> i32 {
+    // Where Tauri puts `app_data_dir`.
+    let Some(roaming) = std::env::var_os("APPDATA") else {
+        return 1;
+    };
+    let data = PathBuf::from(roaming).join("net.tekworks.desktop");
+    match tekworks_core::tools::start_from_launch_file(launch_file, &data) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
 }

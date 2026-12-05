@@ -1,12 +1,18 @@
 //! Installed tools and their frames. `tool_call` is the only door a tool has,
 //! and every permission is checked behind it, in the core.
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 
 use tekworks_core::error::{AppError, AppResult};
-use tekworks_core::tools::{InstallPlan, InstalledTool, Outcome, ToolSession, parse_permissions};
+use tekworks_core::tools::engine::system::{CapturePrompt, NPCAP};
+use tekworks_core::tools::{
+    InstallPlan, InstalledTool, Outcome, SettingsPatch, ToolSession, ToolSettings,
+    parse_permissions,
+};
 
 use crate::commands::account::authed;
 use crate::state::AppState;
@@ -20,8 +26,9 @@ pub fn tools_installed(state: State<'_, AppState>) -> Vec<InstalledTool> {
 pub async fn tools_check_updates(
     app: AppHandle,
     state: State<'_, AppState>,
+    manual: bool,
 ) -> AppResult<Vec<InstalledTool>> {
-    authed(&app, &state, state.tools.check_updates()).await
+    authed(&app, &state, state.tools.check_updates(manual)).await
 }
 
 #[tauri::command]
@@ -103,13 +110,14 @@ pub async fn tool_uninstall(
     tool_id: String,
     delete_local_data: bool,
     delete_web_data: bool,
+    remove_capture: bool,
 ) -> AppResult<Vec<InstalledTool>> {
     let after = authed(
         &app,
         &state,
         state
             .tools
-            .uninstall(&tool_id, delete_local_data, delete_web_data),
+            .uninstall(&tool_id, delete_local_data, delete_web_data, remove_capture),
     )
     .await?;
     state.audit.security(format!(
@@ -118,6 +126,83 @@ pub async fn tool_uninstall(
     ));
 
     Ok(after)
+}
+
+#[tauri::command]
+pub async fn tool_settings_get(
+    state: State<'_, AppState>,
+    tool_id: String,
+) -> AppResult<ToolSettings> {
+    state.tools.settings(&tool_id).await
+}
+
+#[tauri::command]
+pub async fn tool_settings_set(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tool_id: String,
+    patch: SettingsPatch,
+) -> AppResult<ToolSettings> {
+    let background = patch.background;
+    let after = authed(&app, &state, state.tools.set_settings(&tool_id, patch)).await?;
+    if let Some(on) = background {
+        state.audit.security(format!(
+            "Running {tool_id} in the background was turned {}",
+            if on { "on" } else { "off" }
+        ));
+    }
+
+    Ok(after)
+}
+
+#[tauri::command]
+pub fn tool_engine_restart(state: State<'_, AppState>, tool_id: String) -> AppResult<()> {
+    state.tools.restart_engine(&tool_id)
+}
+
+#[tauri::command]
+pub fn tool_capture_prompt(
+    state: State<'_, AppState>,
+    tool_id: String,
+) -> AppResult<CapturePrompt> {
+    state.tools.capture_prompt(&tool_id)
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureAction {
+    Setup,
+    Remove,
+}
+
+/// After the app's own prompt. The system then asks for the password.
+#[tauri::command]
+pub async fn tool_capture_apply(
+    state: State<'_, AppState>,
+    tool_id: String,
+    action: CaptureAction,
+) -> AppResult<()> {
+    let setup = matches!(action, CaptureAction::Setup);
+    let done = state.tools.capture_apply(&tool_id, setup).await;
+    let what = if setup { "set up" } else { "removed" };
+    match &done {
+        Ok(()) => state
+            .audit
+            .security(format!("Packet capture for {tool_id} was {what}")),
+        Err(e) => state.audit.security(format!(
+            "Packet capture for {tool_id} was not {what}: {}",
+            e.message
+        )),
+    }
+
+    done
+}
+
+#[tauri::command]
+pub fn tool_open_npcap(app: AppHandle) -> AppResult<()> {
+    app.opener()
+        .open_url(NPCAP, None::<&str>)
+        .map_err(|e| AppError::internal(format!("open: {e}")))
 }
 
 #[tauri::command]

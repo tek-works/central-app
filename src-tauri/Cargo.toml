@@ -61,6 +61,10 @@ tauri-plugin-updater = "2"
 
 # No `panic = "abort"`: the tray library panics when libayatana-appindicator is
 # missing, and `tray.rs` catches that so the app still runs without a tray.
+# Engines are hashed before every start; unoptimised that takes seconds.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = true

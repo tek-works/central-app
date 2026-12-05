@@ -974,3 +974,73 @@ fn bad_declarations_are_refused() {
         assert!(d.validate().is_err(), "{d:?}");
     }
 }
+
+#[tokio::test]
+async fn an_engines_records_need_the_same_consent_as_a_tools() {
+    let rig = Rig::signed_in().await;
+    let record = |time: i64, data: Value| {
+        json!({ "id": uuid::Uuid::new_v4().to_string(), "time": iso(time),
+                "series": "eth0", "data": data })
+    };
+    let store = rig.hub.tool("probe").unwrap();
+    assert!(store.consented_types().unwrap().is_empty());
+    store
+        .enqueue_records("latency", &[record(T0, json!({ "v": 1 }))])
+        .unwrap();
+    assert_eq!(rig.queued(), 0);
+
+    rig.consent(&["latency", "alerts"]).await;
+    assert_eq!(store.consented_types().unwrap(), ["latency"]);
+    let records = [
+        record(T0, json!({ "v": 1 })),
+        // From before the member agreed, then not records at all.
+        record(T0 - 3_600_000, json!({ "v": 2 })),
+        record(T0, json!([1])),
+        record(T0, json!({ "v": "x".repeat(MAX_RECORD_BYTES) })),
+        json!({ "id": "x", "time": iso(T0), "data": {} }),
+    ];
+    store.enqueue_records("latency", &records).unwrap();
+    store.enqueue_records("loss", &records).unwrap();
+    store.enqueue_records("secret", &records).unwrap();
+    assert_eq!(rig.queued(), 1);
+    rig.hub.tick().await.unwrap();
+    let sent = &rig.sent("POST", "/sync/probe/records")[0].body;
+    assert_eq!(sent["records"].as_array().unwrap().len(), 1);
+    assert_eq!(sent["records"][0]["data"], json!({ "v": 1 }));
+}
+
+#[tokio::test]
+async fn an_engine_alert_is_listed_once_and_may_be_quiet() {
+    let rig = Rig::signed_in().await;
+    rig.consent(&["alerts"]).await;
+    let store = rig.hub.tool("probe").unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let alert = |desktop| Alert {
+        id: &id,
+        time: T0,
+        severity: Severity::Critical,
+        title: "Loss",
+        message: "All of it",
+        desktop,
+    };
+    store.engine_alert(alert(false)).unwrap();
+    store.engine_alert(alert(true)).unwrap();
+    let popups = rig
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, Event::Popup { .. }))
+        .count();
+    assert_eq!(popups, 0);
+    assert_eq!(rig.hub.notifications().unwrap().items.len(), 1);
+    assert_eq!(rig.queued(), 1);
+    assert!(
+        store
+            .engine_alert(Alert {
+                id: "nope",
+                ..alert(true)
+            })
+            .is_err()
+    );
+}

@@ -21,6 +21,11 @@ pub enum Permission {
     Monitors,
     #[serde(rename = "files.save")]
     FilesSave,
+    /// The tool's own native program. Exactly when the manifest has `engine`.
+    #[serde(rename = "engine")]
+    Engine,
+    #[serde(rename = "hosted.monitors")]
+    HostedMonitors,
 }
 
 /// A permission with the words the member is shown.
@@ -62,6 +67,18 @@ impl Permission {
             Self::FilesSave => (
                 "Save files",
                 "Offer a file for you to save. You choose where in a system dialog.",
+            ),
+            Self::Engine => (
+                "Run a program on this computer, outside the sandbox",
+                "Installs and runs this tool's own program, which is not sandboxed: it can do \
+                 what you can do on this computer, its files and network included. Installing the \
+                 tool means trusting that program.",
+            ),
+            Self::HostedMonitors => (
+                "Create hosted monitors",
+                "Create monitors that TekWorks' servers run for you, and see, change or delete \
+                 the hosted monitors on your account. Their targets and what is sent to them go \
+                 to TekWorks.",
             ),
         };
 

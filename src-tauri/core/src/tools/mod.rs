@@ -11,13 +11,18 @@
 //!   do, on every call.
 
 pub mod catalogue;
+pub mod engine;
 mod host;
+mod hosted;
 pub mod manifest;
 mod monitors;
 pub mod net;
 pub mod package;
-mod scan;
+pub mod releases;
+mod running;
+pub mod scan;
 mod serve;
+mod updates;
 
 #[cfg(test)]
 mod tests;
@@ -35,13 +40,17 @@ use sha2::{Digest, Sha256};
 
 pub use catalogue::{Access, Article, ArticleSummary, CatalogueDetail, CatalogueTool, Paged};
 pub use host::Outcome;
+pub use running::{CaptureInfo, EngineInfo, SettingsPatch, ToolSettings, UpdateMode};
 pub use serve::FrameResponse;
 
 use crate::api::ApiClient;
 use crate::data::Hub;
 use crate::error::{AppError, AppResult};
+use engine::system::System;
+use engine::{Engines, Timing};
 use manifest::{Manifest, Permission, PermissionInfo, describe, valid_tool_id};
 use package::ToolsKey;
+use releases::Releases;
 
 const PLAN_LIFE: Duration = Duration::from_secs(10 * 60);
 const MAX_PLANS: usize = 4;
@@ -68,9 +77,22 @@ pub enum ToolEvent {
     SyncRequest {
         tool_id: String,
     },
+    /// An engine said something, for that tool's open pages.
+    EngineEvent {
+        tool_id: String,
+        data: Value,
+    },
+    /// An engine started, stopped or failed.
+    EngineChanged {
+        tool_id: String,
+    },
+    /// A tool asked for capture setup; the app's own prompt answers.
+    CaptureRequest {
+        tool_id: String,
+    },
 }
 
-type Events = Box<dyn Fn(ToolEvent) + Send + Sync>;
+type Events = Arc<dyn Fn(ToolEvent) + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,6 +124,13 @@ pub struct InstalledTool {
     pub dev: bool,
     pub monitors: usize,
     pub category: Option<String>,
+    /// It runs a program on this computer.
+    pub engine: bool,
+    /// Capture setup is in place, so removal can be offered.
+    pub capture_setup: bool,
+    /// Linux: the copy that has the capture rights. `None` while
+    /// `capture_setup` is set: the setup is for the whole computer (macOS).
+    pub capture_copy: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -116,6 +145,16 @@ pub struct PlanAddon {
 pub struct Named {
     pub id: String,
     pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanEngine {
+    /// Bytes still to download, for this computer.
+    pub size: u64,
+    pub capture: bool,
+    /// The installed version ran no program.
+    pub is_new: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,6 +177,7 @@ pub struct InstallPlan {
     pub data_types: Vec<manifest::DataType>,
     pub web_support: bool,
     pub category: Option<String>,
+    pub engine: Option<PlanEngine>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -146,6 +186,63 @@ pub struct ToolSession {
     pub session_id: String,
     pub tool_id: String,
     pub url: String,
+}
+
+/// What the Windows login item runs. The launch file is only a pointer: the
+/// program, its hash and the settings come from what is installed, and only a
+/// tool still meant to run in the background is started.
+pub fn start_from_launch_file(file: &Path, app_data: &Path) -> AppResult<()> {
+    let outside = || AppError::invalid("That launch file is not the app's.");
+    if !std::fs::canonicalize(file)?.starts_with(std::fs::canonicalize(app_data)?)
+        || file.file_name().is_none_or(|n| n != "launch.json")
+    {
+        return Err(outside());
+    }
+    // The folders as the app spelled them (a canonical Windows path reads
+    // differently, a share's most of all), so the endpoint's name matches.
+    let data_dir = file.parent().ok_or_else(outside)?;
+    let root = data_dir
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "data"))
+        .and_then(Path::parent)
+        .ok_or_else(outside)?;
+    let launch: engine::LaunchFile = serde_json::from_slice(&std::fs::read(file)?)?;
+    let installed: Installed =
+        serde_json::from_slice(&std::fs::read(root.join("installed.json"))?)?;
+    let entry = installed
+        .tools
+        .get(&launch.tool_id)
+        .filter(|e| e.member_enabled && !e.lapsed && e.background)
+        .filter(|_| data_dir.file_name().is_some_and(|n| n == &*launch.tool_id))
+        .ok_or_else(outside)?;
+    let declared = entry.manifest.engine.as_ref().ok_or_else(outside)?;
+    let target = declared.here().ok_or_else(outside)?;
+    // Only a debug build takes a developer folder's hash for the manifest's.
+    let sha256 = entry
+        .engine_sha
+        .clone()
+        .filter(|_| cfg!(debug_assertions))
+        .unwrap_or_else(|| target.sha256.clone());
+    let binary = root
+        .join("pkg")
+        .join(&entry.folder)
+        .join("engine")
+        .join(&target.asset);
+    if launch.sha256 != sha256
+        || std::fs::canonicalize(&launch.program)? != std::fs::canonicalize(&binary)?
+    {
+        return Err(outside());
+    }
+
+    engine::start_detached(&engine::Spec {
+        tool_id: launch.tool_id.clone(),
+        name: entry.manifest.name.clone(),
+        binary,
+        sha256,
+        data_dir: data_dir.to_path_buf(),
+        background: true,
+        capture: false,
+    })
 }
 
 /// One line of `installed.json`.
@@ -168,6 +265,29 @@ struct Entry {
     /// Developer mode: the folder it was copied from. Debug builds only.
     #[serde(default)]
     dev_source: Option<PathBuf>,
+    /// Developer mode only: what the unsigned engine hashed to when loaded.
+    /// Anything else is checked against the signed manifest.
+    #[serde(default)]
+    engine_sha: Option<String>,
+    /// Keep the engine running while the app is closed.
+    #[serde(default)]
+    background: bool,
+    #[serde(default)]
+    updates: UpdateMode,
+    #[serde(default)]
+    github: updates::Releases,
+    /// The catalogue's last word, kept for when it cannot be reached: it no
+    /// longer has the tool, or took these versions back.
+    #[serde(default)]
+    delisted: bool,
+    #[serde(default)]
+    withdrawn: BTreeSet<String>,
+    /// It said the signed-in member may have this premium tool.
+    #[serde(default)]
+    entitled: bool,
+    /// The update already announced.
+    #[serde(default)]
+    notified: Option<String>,
 }
 
 fn yes() -> bool {
@@ -205,6 +325,10 @@ pub struct Config {
     pub app_version: String,
     /// The origin the custom protocol has on this platform.
     pub frame_origin: String,
+    /// Where updates and engines are downloaded from.
+    pub releases: releases::Source,
+    pub system: Arc<dyn System>,
+    pub timing: Timing,
 }
 
 pub struct Tools {
@@ -215,7 +339,12 @@ pub struct Tools {
     api: Arc<ApiClient>,
     hub: Arc<Hub>,
     resolver: Arc<dyn net::Resolver>,
-    installed: Mutex<Installed>,
+    installed: Arc<Mutex<Installed>>,
+    engines: Engines,
+    releases: Releases,
+    drained: Mutex<HashMap<String, running::Drained>>,
+    /// One update check at a time.
+    checking: tokio::sync::Mutex<()>,
     plans: Mutex<HashMap<String, Plan>>,
     sessions: Mutex<HashMap<String, Session>>,
     /// One change to what is installed at a time; monitor results are written
@@ -305,6 +434,21 @@ impl Tools {
             }
         }
 
+        // Only the signed manifest vouches for an engine in a release build.
+        if !cfg!(debug_assertions) {
+            for entry in installed.tools.values_mut() {
+                entry.engine_sha = None;
+            }
+        }
+
+        let installed = Arc::new(Mutex::new(installed));
+        let events: Events = Arc::new(events);
+        let sink = Arc::new(running::ToolSink {
+            installed: installed.clone(),
+            hub: hub.clone(),
+            events: events.clone(),
+            limits: Default::default(),
+        });
         let tools = Self {
             root: config.root,
             key,
@@ -313,12 +457,16 @@ impl Tools {
             api,
             hub,
             resolver,
-            installed: Mutex::new(installed),
+            installed,
+            engines: Engines::new(config.system, sink, config.timing),
+            releases: Releases::new(config.releases, &config.app_version)?,
+            drained: Default::default(),
+            checking: Default::default(),
             plans: Default::default(),
             sessions: Default::default(),
             changes: Default::default(),
             limits: Default::default(),
-            events: Box::new(events),
+            events,
             icons: Default::default(),
             no_sandbox: Default::default(),
         };
@@ -452,7 +600,7 @@ impl Tools {
         let icon = self.icon(entry);
         let monitors = self.enabled_monitors(id).unwrap_or(0);
 
-        InstalledTool {
+        let mut view = InstalledTool {
             id: id.to_string(),
             name: entry.manifest.name.clone(),
             version: entry.manifest.version.to_string(),
@@ -471,10 +619,16 @@ impl Tools {
                 .filter(|(_, e)| e.manifest.addon.as_ref().is_some_and(|a| a.target == id))
                 .map(|(id, _)| id.clone())
                 .collect(),
-            update_version: entry.update_version.clone(),
+            update_version: self.offered_update(entry),
             dev: entry.dev_source.is_some(),
             monitors,
-        }
+            engine: false,
+            capture_setup: false,
+            capture_copy: None,
+        };
+        self.with_engine_fields(id, entry, &mut view);
+
+        view
     }
 
     pub fn list(&self) -> Vec<InstalledTool> {
@@ -552,9 +706,41 @@ impl Tools {
     // ------------------------------------------------------------ Installing
 
     /// Download and check a version, and say what installing it would mean.
-    /// Nothing is installed.
+    /// Nothing is installed. For an installed tool with a repository, the
+    /// version may come from its GitHub releases.
     pub async fn prepare(&self, id: &str, version: Option<&str>) -> AppResult<InstallPlan> {
-        let (detail, _) = catalogue::tool(&self.api, id).await?;
+        let found = catalogue::tool(&self.api, id).await;
+        let released = {
+            let _change = self.changes.lock().await;
+            if self.remember(id, &found)?
+                && let Err(e) = self.reconcile(id).await
+            {
+                tracing::warn!("engine of {id}: {e}");
+            }
+            self.installed()
+                .tools
+                .get(id)
+                .and_then(|e| self.released(e))
+        };
+        if let Some(released) = released {
+            let listed = found.as_ref().ok().map(|(detail, _)| detail);
+            let from_github = match (version, listed) {
+                (Some(wanted), listed) => {
+                    wanted == released
+                        && listed.is_none_or(|d| {
+                            !d.versions.iter().any(|v| v.version == wanted)
+                                && d.summary.latest.version != wanted
+                        })
+                }
+                (None, Some(detail)) => catalogue::newer(&released, &detail.summary.latest.version),
+                (None, None) => true,
+            };
+            if from_github {
+                return self.prepare_release(id, &released).await;
+            }
+        }
+
+        let (detail, _) = found?;
         let summary = &detail.summary;
         let wanted = version.unwrap_or(&summary.latest.version);
         let found = detail
@@ -619,14 +805,26 @@ impl Tools {
     pub fn prepare_dev(&self, source: &Path) -> AppResult<InstallPlan> {
         let staged = self.root.join("staging").join(random_id());
         let (manifest, size) = package::copy_folder(source, &staged)?;
+        let engine_sha = match copy_dev_engine(&manifest, source, &staged) {
+            Ok(sha) => sha,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&staged);
+                return Err(e);
+            }
+        };
 
-        self.plan(
+        let plan = self.plan(
             manifest,
             staged,
             size,
             Access::Free,
             Some(source.to_path_buf()),
-        )
+        )?;
+        if let Some(planned) = self.plans().get_mut(&plan.plan_id) {
+            planned.entry.engine_sha = engine_sha;
+        }
+
+        Ok(plan)
     }
 
     /// Reread a developer-mode folder. Asking for more needs a new approval.
@@ -688,8 +886,15 @@ impl Tools {
         if let Some(declaration) = manifest.declaration() {
             declaration.validate()?;
         }
+        if manifest.engine.as_ref().is_some_and(|e| e.here().is_none()) {
+            return Err(incompatible(format!(
+                "{} is not available for this system.",
+                manifest.name
+            )));
+        }
         if !dev {
             self.refuse_downgrade(&manifest.id, &manifest.version)?;
+            self.refuse_withdrawn(&manifest.id, &manifest.version)?;
         }
 
         let installed = self.installed();
@@ -801,12 +1006,22 @@ impl Tools {
                     return Err(e);
                 }
             };
-        let (approved_before, member_enabled) = self
-            .installed()
-            .tools
-            .get(&manifest.id)
-            .map(|e| (e.approved.clone(), e.member_enabled))
-            .unwrap_or((BTreeSet::new(), true));
+        let current = self.installed().tools.get(&manifest.id).cloned();
+        let approved_before = current
+            .as_ref()
+            .map(|e| e.approved.clone())
+            .unwrap_or_default();
+        let engine = manifest.engine.as_ref().and_then(|e| {
+            Some(PlanEngine {
+                size: if dev_source.is_some() {
+                    0
+                } else {
+                    e.here()?.size
+                },
+                capture: e.capture,
+                is_new: current.as_ref().is_none_or(|c| c.manifest.engine.is_none()),
+            })
+        });
         let permissions = manifest.permission_set();
         let new_permissions: Vec<Permission> =
             permissions.difference(&approved_before).copied().collect();
@@ -829,15 +1044,24 @@ impl Tools {
             data_types: manifest.data.types.clone(),
             web_support: manifest.data.web,
             category: manifest.category.clone(),
+            engine,
         };
         let entry = Entry {
             folder: random_id(),
             approved: permissions,
-            member_enabled,
+            member_enabled: true,
             lapsed: false,
             access,
             update_version: None,
             dev_source,
+            engine_sha: None,
+            background: false,
+            updates: Default::default(),
+            github: Default::default(),
+            delisted: false,
+            withdrawn: Default::default(),
+            entitled: false,
+            notified: None,
             manifest,
         };
 
@@ -877,6 +1101,59 @@ impl Tools {
         }
     }
 
+    /// Take the plan out, if what was shown is what it asks.
+    fn take_plan(&self, plan_id: &str, permissions: &[Permission]) -> AppResult<Plan> {
+        let expired = || {
+            AppError::new(
+                "not_found",
+                "That install request has expired. Start it again.",
+            )
+        };
+        let mut plans = self.plans();
+        let plan = plans.get(plan_id).ok_or_else(expired)?;
+        if plan.made.elapsed() >= PLAN_LIFE {
+            return Err(expired());
+        }
+        let shown: BTreeSet<Permission> = permissions.iter().copied().collect();
+        if shown.len() != permissions.len() || shown != plan.entry.approved {
+            return Err(AppError::new(
+                "permission_denied",
+                "The permissions approved are not the ones this tool asks for.",
+            ));
+        }
+
+        plans.remove(plan_id).ok_or_else(expired)
+    }
+
+    /// Download the engine into the staged package, so that both are installed
+    /// by the same rename. The signed manifest says what it must be.
+    async fn fetch_engine(&self, plan: &Plan) -> AppResult<()> {
+        let manifest = &plan.entry.manifest;
+        // A developer folder brought its own, copied when it was read.
+        if plan.entry.dev_source.is_some() {
+            return Ok(());
+        }
+        let Some(target) = manifest.engine.as_ref().and_then(|e| e.here()) else {
+            return Ok(());
+        };
+        let repository = manifest
+            .repository
+            .as_deref()
+            .ok_or_else(|| AppError::new("bad_package", "An engine needs a repository."))?;
+        let bytes = self
+            .releases
+            .asset(repository, &manifest.version, &target.asset, target.size)
+            .await?;
+        if bytes.len() as u64 != target.size || engine::sha256_hex(&bytes) != target.sha256 {
+            return Err(AppError::new(
+                "bad_package",
+                "The engine downloaded is not the one the package names.",
+            ));
+        }
+
+        write_program(&plan.staged.join("engine").join(&target.asset), &bytes)
+    }
+
     /// Install what a plan described. `permissions` is what the member was
     /// shown, and must be exactly the plan's.
     pub async fn confirm(
@@ -884,28 +1161,14 @@ impl Tools {
         plan_id: &str,
         permissions: &[Permission],
     ) -> AppResult<Vec<InstalledTool>> {
+        let plan = self.take_plan(plan_id, permissions)?;
+        // Before the lock: it can take a while, and nothing else needs to wait.
+        if let Err(e) = self.fetch_engine(&plan).await {
+            // The plan stands, so the member can try again.
+            self.plans().insert(plan_id.to_string(), plan);
+            return Err(e);
+        }
         let _change = self.changes.lock().await;
-        let expired = || {
-            AppError::new(
-                "not_found",
-                "That install request has expired. Start it again.",
-            )
-        };
-        let plan = {
-            let mut plans = self.plans();
-            let plan = plans.get(plan_id).ok_or_else(expired)?;
-            if plan.made.elapsed() >= PLAN_LIFE {
-                return Err(expired());
-            }
-            let shown: BTreeSet<Permission> = permissions.iter().copied().collect();
-            if shown.len() != permissions.len() || shown != plan.entry.approved {
-                return Err(AppError::new(
-                    "permission_denied",
-                    "The permissions approved are not the ones this tool asks for.",
-                ));
-            }
-            plans.remove(plan_id).ok_or_else(expired)?
-        };
         let id = plan.public.tool_id.clone();
 
         // Whatever the member was told must still be true.
@@ -924,14 +1187,35 @@ impl Tools {
             ));
         }
 
-        let entry = plan.entry;
+        let mut entry = plan.entry;
+        let current = self.installed().tools.get(&id).cloned();
+        // The member's settings outlive the version they were made on.
+        if let Some(current) = &current {
+            entry.member_enabled = current.member_enabled;
+            entry.updates = current.updates;
+            entry.withdrawn = current.withdrawn.clone();
+            entry.entitled = current.entitled;
+            entry.background = current.background && entry.manifest.engine.is_some();
+        }
+        let had_engine = current.is_some_and(|c| c.manifest.engine.is_some());
+        if had_engine {
+            // A running program cannot be replaced on every system.
+            self.stop_engine(&id).await;
+        }
         let folder = self.folder(&entry);
-        std::fs::rename(&plan.staged, &folder)?;
+        let has_engine = entry.manifest.engine.is_some();
         let declaration = entry.manifest.declaration();
-        let old = match self.commit(|s| s.tools.insert(id.clone(), entry)) {
+        let installed = std::fs::rename(&plan.staged, &folder)
+            .map_err(AppError::from)
+            .and_then(|()| self.commit(|s| s.tools.insert(id.clone(), entry)));
+        let old = match installed {
             Ok(old) => old,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(folder);
+                // What was there still is.
+                if had_engine && let Err(e) = self.reconcile(&id).await {
+                    tracing::warn!("engine of {id}: {e}");
+                }
                 return Err(e);
             }
         };
@@ -949,71 +1233,15 @@ impl Tools {
             self.hub.monitor_delete(&id, None)?;
         }
         self.forget_sessions(&id);
+        if had_engine && !has_engine {
+            self.remove_engine(&id).await;
+        }
+        if let Err(e) = self.reconcile(&id).await {
+            tracing::warn!("engine of {id}: {e}");
+        }
         self.emit(ToolEvent::Changed);
 
         Ok(self.list())
-    }
-
-    /// Ask the catalogue about everything installed: newer versions, and
-    /// whether premium tools are still the member's to use.
-    pub async fn check_updates(&self) -> AppResult<Vec<InstalledTool>> {
-        let ids: Vec<String> = self
-            .installed()
-            .tools
-            .iter()
-            .filter(|(_, e)| e.dev_source.is_none())
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut found = Vec::new();
-        let mut failed = None;
-
-        for id in ids {
-            match catalogue::tool(&self.api, &id).await {
-                Ok((detail, signed)) => found.push((id, detail, signed)),
-                // Withdrawn from the catalogue: nothing to learn.
-                Err(e) if e.code == "not_found" => {}
-                Err(e) => {
-                    failed = Some(e);
-                    break;
-                }
-            }
-        }
-
-        {
-            let _change = self.changes.lock().await;
-            let app = self.app_version.to_string();
-            self.commit(|state| {
-                for (id, detail, signed) in &found {
-                    let Some(entry) = state.tools.get_mut(id) else {
-                        continue;
-                    };
-                    let current = entry.manifest.version.to_string();
-                    let summary = &detail.summary;
-                    entry.update_version = detail
-                        .versions
-                        .iter()
-                        .chain([&summary.latest])
-                        .filter(|v| catalogue::runs_here(v, &app))
-                        .filter(|v| catalogue::newer(&v.version, &current))
-                        .max_by_key(|v| Version::parse(&v.version).ok())
-                        .map(|v| v.version.clone());
-                    entry.access = summary.access;
-                    // Only an answer about the signed-in member changes this:
-                    // browsing signed out says nothing about anybody.
-                    if summary.access == Access::Free || summary.entitled {
-                        entry.lapsed = false;
-                    } else if *signed {
-                        entry.lapsed = true;
-                    }
-                }
-            })?;
-        }
-        self.emit(ToolEvent::Changed);
-
-        match failed {
-            Some(e) => Err(e),
-            None => Ok(self.list()),
-        }
     }
 
     /// Whether any installed tool is premium, so access is worth re-checking.
@@ -1040,6 +1268,13 @@ impl Tools {
                     entry.member_enabled = enabled;
                 }
             })?;
+            // Add-ons going or coming with it are looked at too.
+            let affected: Vec<String> = self.installed().tools.keys().cloned().collect();
+            for other in affected {
+                if let Err(e) = self.reconcile(&other).await {
+                    tracing::warn!("engine of {other}: {e}");
+                }
+            }
             is_tool
         };
         if !enabled {
@@ -1054,13 +1289,19 @@ impl Tools {
         Ok(self.list())
     }
 
-    /// Remove a tool's files and monitors, and the data only if asked.
+    /// Remove a tool's files, monitors and engine, and the data and capture
+    /// setup only if asked.
     pub async fn uninstall(
         &self,
         id: &str,
         delete_local: bool,
         delete_web: bool,
+        remove_capture: bool,
     ) -> AppResult<Vec<InstalledTool>> {
+        // First: if the member cancels the password prompt, nothing happened.
+        if remove_capture && self.list().iter().any(|t| t.id == id && t.capture_setup) {
+            self.capture_apply(id, false).await?;
+        }
         let _change = self.changes.lock().await;
         let entry = self
             .installed()
@@ -1083,8 +1324,15 @@ impl Tools {
             }
         }
 
+        if entry.manifest.engine.is_some() {
+            // Before its files go.
+            self.remove_engine(id).await;
+        }
         self.commit(|s| s.tools.remove(id))?;
         let _ = std::fs::remove_dir_all(self.folder(&entry));
+        if delete_local && owns_data {
+            let _ = std::fs::remove_dir_all(self.engine_data(id));
+        }
         self.forget_sessions(id);
 
         if owns_data {
@@ -1237,4 +1485,35 @@ pub fn parse_permissions(ids: &[String]) -> AppResult<Vec<Permission>> {
 
 pub fn check_tool_id(id: &str) -> AppResult<()> {
     valid_tool_id(id).then_some(()).ok_or_else(not_installed)
+}
+
+#[cfg(any(test, debug_assertions))]
+fn copy_dev_engine(manifest: &Manifest, source: &Path, staged: &Path) -> AppResult<Option<String>> {
+    let Some(target) = manifest.engine.as_ref().and_then(|e| e.here()) else {
+        return Ok(None);
+    };
+    let from = source.join("engine-dev").join(&target.asset);
+    let bytes = std::fs::read(&from).map_err(|_| {
+        AppError::new(
+            "bad_package",
+            format!("The folder has no engine-dev/{}.", target.asset),
+        )
+    })?;
+    write_program(&staged.join("engine").join(&target.asset), &bytes)?;
+
+    Ok(Some(engine::sha256_hex(&bytes)))
+}
+
+fn write_program(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+
+    Ok(())
 }

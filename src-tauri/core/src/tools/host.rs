@@ -4,17 +4,18 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
+use super::engine::client;
 use super::manifest::{MONITOR_TYPE, Permission};
 use super::monitors::Monitor;
-use super::{ToolEvent, Tools, net, scan};
+use super::{ToolEvent, Tools, hosted, net, scan};
 use crate::data::{Query, Severity, SyncStatus, iso, parse_iso};
 use crate::error::{AppError, AppResult};
 
@@ -23,6 +24,37 @@ const NET_AT_ONCE_PER_TOOL: usize = 8;
 const NET_AT_ONCE: usize = 32;
 const MAX_SCAN_PORTS: usize = 65_535;
 const SCAN_TIMEOUT_MS: u64 = 1000;
+
+/// Calls to engines in flight, per tool.
+const ENGINE_AT_ONCE: usize = 32;
+const MAX_ENGINE_PARAMS: usize = 1024 * 1024;
+/// How long a call waits for an engine that is starting, then for its answer.
+const ENGINE_START: Duration = Duration::from_secs(10);
+const ENGINE_ANSWER: Duration = Duration::from_secs(60);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EngineCall {
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+/// What a page may ask of its engine: the reserved methods are the app's.
+fn check_engine_call(call: &EngineCall) -> AppResult<()> {
+    if !client::valid_name(&call.method)
+        || matches!(call.method.as_str(), "hello" | "shutdown")
+        || call.method == "sync"
+        || call.method.starts_with("sync.")
+    {
+        return Err(AppError::invalid("That engine method cannot be called."));
+    }
+    if call.params.to_string().len() > MAX_ENGINE_PARAMS {
+        return Err(AppError::new("limit", "The parameters are over 1 MiB."));
+    }
+
+    Ok(())
+}
 
 /// What the shell has to do to answer a call.
 #[derive(Debug)]
@@ -48,6 +80,7 @@ struct Bucket {
 pub(super) struct Limits {
     buckets: Mutex<HashMap<(String, &'static str), Bucket>>,
     running: Mutex<HashMap<String, usize>>,
+    engine: Mutex<HashMap<String, Arc<Semaphore>>>,
     puts: Mutex<HashMap<String, u32>>,
     saving: Mutex<HashSet<String>>,
     /// The one scan each tool may be running.
@@ -94,7 +127,13 @@ fn slow_down() -> AppError {
 
 impl Limits {
     /// Take one from a bucket of `burst` that refills at `per_second`.
-    fn take(&self, tool: &str, what: &'static str, burst: f64, per_second: f64) -> AppResult<()> {
+    pub(super) fn take(
+        &self,
+        tool: &str,
+        what: &'static str,
+        burst: f64,
+        per_second: f64,
+    ) -> AppResult<()> {
         let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         let bucket = buckets.entry((tool.to_string(), what)).or_insert(Bucket {
             tokens: burst,
@@ -108,6 +147,17 @@ impl Limits {
         bucket.tokens -= 1.0;
 
         Ok(())
+    }
+
+    fn engine_place(&self, tool: &str) -> AppResult<OwnedSemaphorePermit> {
+        self.engine
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(tool.to_string())
+            .or_insert_with(|| Arc::new(Semaphore::new(ENGINE_AT_ONCE)))
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| AppError::new("limit", "Too many engine calls at once."))
     }
 
     /// A network operation in flight, released when dropped.
@@ -412,6 +462,12 @@ fn needs(method: &str) -> AppResult<&'static [Permission]> {
         "alerts.raise" => &[Permission::Notifications],
         "monitors.set" | "monitors.list" | "monitors.remove" => &[Permission::Monitors],
         "files.save" => &[Permission::FilesSave],
+        "engine.status" | "engine.call" | "engine.restart" | "engine.captureSetup" => {
+            &[Permission::Engine]
+        }
+        "hosted.list" | "hosted.put" | "hosted.delete" | "hosted.results" => {
+            &[Permission::HostedMonitors]
+        }
         _ => return Err(AppError::new("not_found", "There is no such function.")),
     })
 }
@@ -660,6 +716,35 @@ impl Tools {
                 value(self.list_monitors(&id)?)
             }
             "monitors.list" => value(self.list_monitors(&id)?),
+            "engine.status" => value(self.engine_status(&id, &tool).await?),
+            "engine.call" => {
+                let p: EngineCall = params(input)?;
+                check_engine_call(&p)?;
+                let _place = self.limits.engine_place(&id)?;
+                let work = async {
+                    let engine = self.engines.client(&id, ENGINE_START).await?;
+                    engine.call(&p.method, p.params, ENGINE_ANSWER).await
+                };
+                value(while_open(closed, work).await?)
+            }
+            "engine.restart" => {
+                self.limits.take(&id, "engine-restart", 3.0, 0.1)?;
+                self.restart_engine(&id)?;
+                done()
+            }
+            "engine.captureSetup" => {
+                self.limits.take(&id, "capture", 1.0, 0.1)?;
+                if !tool.manifest.engine.as_ref().is_some_and(|e| e.capture) {
+                    return Err(AppError::invalid("This tool does not capture packets."));
+                }
+                self.emit(ToolEvent::CaptureRequest { tool_id: id });
+                value(json!({ "requested": true }))
+            }
+            "hosted.list" | "hosted.put" | "hosted.delete" | "hosted.results" => {
+                self.limits.take(&id, "hosted", 30.0, 2.0)?;
+                let work = hosted::call(&self.api, method, input);
+                value(while_open(closed, work).await?)
+            }
             "monitors.remove" => {
                 let p: MonitorId = params(input)?;
                 self.remove_monitor(&id, &p.id)?;

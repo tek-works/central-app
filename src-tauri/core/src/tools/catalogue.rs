@@ -7,7 +7,7 @@ use url::Url;
 use super::manifest::{Permission, PermissionInfo};
 use crate::api::ApiClient;
 pub use crate::catalogue::Access;
-pub(super) use crate::catalogue::{List, Summary, Version, tool, tools};
+pub(super) use crate::catalogue::{Detail, List, Summary, Version, tool, tools};
 use crate::catalogue::{check_cursor, check_tool_id};
 use crate::error::{AppError, AppResult};
 

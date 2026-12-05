@@ -37,6 +37,8 @@ Tauri 2, Rust and React.
 | Discover | Installing a tool |
 | :---: | :---: |
 | ![The tool catalogue](docs/screenshots/discover.png) | ![The permissions asked for before a tool is installed](docs/screenshots/install.png) |
+| **Port Hunt** | **Traffic Watch** |
+| ![Port Hunt showing the open ports of an example host](docs/screenshots/port-hunt.png) | ![Traffic Watch listing example monitors](docs/screenshots/traffic-watch.png) |
 | **Console** | **Notifications** |
 | ![The Console running twc commands](docs/screenshots/console.png) | ![The notification list](docs/screenshots/notifications.png) |
 | **Services** | **Settings** |

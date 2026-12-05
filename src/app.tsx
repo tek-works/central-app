@@ -23,6 +23,10 @@ const ToolDetail = lazy(() =>
     import('./routes/discover/tool-detail').then((m) => ({ default: m.ToolDetail }))
 )
 
+const ToolSettingsPage = lazy(() =>
+    import('./routes/tool-settings').then((m) => ({ default: m.ToolSettingsPage }))
+)
+
 const Console = lazy(() =>
     import('./routes/console').then((m) => ({ default: m.Console }))
 )
@@ -50,6 +54,10 @@ export function App() {
                                 />
                                 <Route path="notifications" element={<Notifications />} />
                                 <Route path="tools/:id" element={<ToolPage />} />
+                                <Route
+                                    path="tools/:id/settings"
+                                    element={<ToolSettingsPage />}
+                                />
                                 <Route path="console" element={<Console />} />
                                 <Route
                                     path="account/services"

@@ -1,6 +1,7 @@
 import { RotateCcw } from 'lucide-react'
 import { useSearchParams } from 'react-router'
 
+import { ToolUpdates } from '~/components/tool-updates'
 import { ConfirmButton, Page } from '~/components/ui'
 import { UpdaterSettings } from '~/components/updater-settings'
 import { useSettings } from '~/lib/settings/context'
@@ -12,13 +13,20 @@ import { Logging } from './logging'
 import { NotificationSettings } from './notifications'
 import { WindowSettings } from './window'
 
+const Updates = () => (
+    <>
+        <UpdaterSettings />
+        <ToolUpdates />
+    </>
+)
+
 const TABS = [
     { id: 'general', label: 'General', body: General },
     { id: 'notifications', label: 'Notifications', body: NotificationSettings },
     { id: 'data', label: 'Data and sync', body: DataSync },
     { id: 'appearance', label: 'Appearance', body: Appearance },
     { id: 'window', label: 'Window', body: WindowSettings },
-    { id: 'updates', label: 'Updates', body: UpdaterSettings },
+    { id: 'updates', label: 'Updates', body: Updates },
     { id: 'logs', label: 'Logs', body: Logging },
     { id: 'about', label: 'About', body: About },
 ] as const

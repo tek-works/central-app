@@ -1,5 +1,5 @@
 /** Install, update, open and uninstall for one tool, wherever it is listed. */
-import { ArrowUpCircle, Download, LogIn, Trash2 } from 'lucide-react'
+import { ArrowUpCircle, Download, LogIn, Settings, Trash2 } from 'lucide-react'
 import { useNavigate } from 'react-router'
 
 import { useAuth } from '~/lib/auth/context'
@@ -30,6 +30,9 @@ export function ToolButtons({
           (catalogue?.updateAvailable ? catalogue.latest.version : null))
         : null
 
+    // What blocks the catalogue's latest does not block another version.
+    const updateBlocked = update === catalogue?.latest.version ? blocked : null
+
     return (
         <div className="flex flex-wrap items-center justify-end gap-2">
             {installed ? (
@@ -39,8 +42,8 @@ export function ToolButtons({
                             variant="primary"
                             icon={ArrowUpCircle}
                             busy={working}
-                            disabled={!!actions.busy || !!blocked}
-                            title={blocked ?? `Update to ${update}`}
+                            disabled={!!actions.busy || !!updateBlocked}
+                            title={updateBlocked ?? `Update to ${update}`}
                             onClick={() => actions.install(id)}
                         >
                             Update
@@ -50,6 +53,15 @@ export function ToolButtons({
                         <Button onClick={() => void navigate(`/tools/${id}`)}>
                             Open
                         </Button>
+                    )}
+                    {withUninstall && (
+                        <Button
+                            variant="ghost"
+                            icon={Settings}
+                            aria-label="Tool settings"
+                            title="Tool settings"
+                            onClick={() => void navigate(`/tools/${id}/settings`)}
+                        />
                     )}
                     {withUninstall && (
                         <Button

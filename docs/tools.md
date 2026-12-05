@@ -13,7 +13,7 @@ my-tool/
     ...           your scripts, styles, images, fonts
 ```
 
-Only these three go into a package; anything else in the folder (sources, `node_modules`) is left out. Build whatever you like into `ui/`.
+Only these three go into a package; anything else in the folder (sources, `node_modules`, `engine-dev`) is left out. Build whatever you like into `ui/`.
 
 ```json
 {
@@ -127,6 +127,39 @@ The policy's `'wasm-unsafe-eval'` allows compiling any bytes the page holds, not
 
 `examples/sample-wasm` is a Rust crate with no dependencies: `rustup target add wasm32-unknown-unknown`, then `examples/sample-wasm/build.sh` writes `ui/checksum.wasm`. Run it before loading or packing the folder; the crate itself is not packaged.
 
+## Engines
+
+A tool that needs what a sandboxed page cannot do (packet capture, raw sockets, a database, running while the app is closed) may bring a native program. [engine-contract.md](engine-contract.md) is the specification; in short:
+
+```json
+"repository": "you/my-tool",
+"engine": {
+    "protocol": 1,
+    "capture": false,
+    "targets": {
+        "linux-x86_64": { "asset": "my-tool-linux-x86_64", "sha256": "…", "size": 4812345 }
+    }
+},
+"permissions": ["engine"]
+```
+
+- The engine is not sandboxed, and the member is told so. Only signed packages are installed, and the signed manifest names the hash of each engine.
+- Publish each `asset` in the GitHub release tagged `v<version>` of `repository`, at most 64 MiB each. Build them first, put their hashes and sizes in `tool.json`, then pack and sign.
+- It is started as `<engine> serve --data-dir <dir> --endpoint <socket or pipe> --token-file <file> [--exit-with-stdin]` and speaks newline-delimited JSON: `hello`, `shutdown`, `status`, and `sync.config` / `sync.take` / `sync.ack` for web sync. Keep nothing outside `<dir>`.
+- The page talks to it with `tw.engine.status()`, `tw.engine.call(method, params)`, `tw.engine.on(event, listener)`, `tw.engine.restart()` and `tw.engine.captureSetup()`.
+- An `alert` event is listed by the app (permission `notifications`). When no client is connected, show desktop notifications yourself.
+- Whether it runs in the background, how it updates and whether it may capture packets are the member's settings; the tool cannot change them.
+
+## Updates from GitHub
+
+With `repository` set, publishing a release is enough to update members: the app looks at the repository's latest release (not a draft or pre-release), tagged `v<version>`, for the assets `<id>-<version>.twtool` and `<id>-<version>.twtool.sig`. They must be signed with the tools key and name the same `repository`, or they are not offered. The newest of that and the catalogue wins. Members update from the tool's page, its settings, or **Settings → Updates**; each tool can be set to off, notify (default) or install. A premium tool updates this way only for a signed-in member who is entitled to it.
+
+To take a release back, withdraw that version in the catalogue (deleting the GitHub release alone does not reach members who already saw it), or remove the tool.
+
+## Hosted monitors
+
+With the `hosted.monitors` permission, `tw.hosted.list/put/delete/results` manage monitors that TekWorks' servers run for the signed-in member. Signed out, they reject with `signed_out`.
+
 ## Add-ons
 
 An add-on has `addon` and no `entry`, with `data.types` and `extensionPoints` empty or left out:
@@ -152,6 +185,8 @@ tw.extensions.add("result-details", { ... });
 ## Developer mode
 
 Debug builds of the app only (`npm run desktop`): load the unpacked folder from the app (`dev_tool_load`), approve its permissions, and use reload after editing. Reload refuses added permissions; load the folder again to approve them. Release builds have no unsigned path and drop developer-mode tools.
+
+For a tool with an engine, put the built program at `engine-dev/<asset>` (the asset name of this computer's target) and give the target a `sha256` of 64 zeros and a `size` of 1 until you release. Reload copies it again. `TEKWORKS_DEV_TOOLS=/path/to/my-tool npm run desktop` loads the folder at start without the picker.
 
 ## Packing and signing
 

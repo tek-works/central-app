@@ -12,7 +12,9 @@ export type Permission =
     | "net.private"
     | "notifications"
     | "monitors"
-    | "files.save";
+    | "files.save"
+    | "engine"
+    | "hosted.monitors";
 
 export type ErrorCode =
     | "invalid_request"
@@ -22,6 +24,13 @@ export type ErrorCode =
     | "limit"
     | "tool_disabled"
     | "network"
+    | "timeout"
+    /** The engine is not running, or went away. */
+    | "engine_unavailable"
+    /** `hosted`: nobody is signed in. */
+    | "signed_out"
+    | "unavailable"
+    | "forbidden"
     | "internal";
 
 export interface TekWorksError extends Error {
@@ -107,6 +116,52 @@ export interface ScanResult {
     results: ScanHit[];
 }
 
+export interface EngineStatus {
+    state: "starting" | "running" | "stopped" | "unsupported" | "failed";
+    /** What the running engine calls itself. */
+    version: string | null;
+    error: string | null;
+    /** The member lets it run while the app is closed. */
+    background: boolean;
+    /** As the engine reports it; `null` while it is not running. */
+    capture: { available: boolean; granted: boolean; detail: string } | null;
+}
+
+/** The engine's sequence step; the tool's own documentation defines it. */
+export type Step = { [key: string]: Json };
+
+export type SequenceRef =
+    | { builtin: string; params?: Record<string, string> }
+    | { custom: { transport: "tcp" | "udp" | "tls"; steps: Step[] } };
+
+export interface HostedMonitorInput {
+    /** A UUID the tool chooses; `put` with the same one replaces. */
+    id: string;
+    /** 1 to 60 characters. */
+    name: string;
+    enabled: boolean;
+    target: { host: string; port: number | null; protocol: "tcp" | "udp" | "icmp" };
+    sequence: SequenceRef;
+    intervalSec: number;
+    /** 100 to 30000. */
+    timeoutMs: number;
+}
+
+export interface HostedMonitor extends HostedMonitorInput {
+    state: "up" | "down" | "degraded" | "unknown";
+    lastCheckedAt: string | null;
+    lastLatencyMs: number | null;
+}
+
+export interface HostedPoint {
+    time: string;
+    /** Share of checks that succeeded, 0 to 1. */
+    up: number;
+    latencyMs: number | null;
+    lossPct: number;
+    worker: string | null;
+}
+
 export interface Events {
     theme: { theme: "dark" | "light"; scale: number };
     visibility: { visible: boolean };
@@ -121,6 +176,8 @@ export interface Events {
         down: boolean | null;
         time: string;
     };
+    /** Raw form; use `tw.engine.on`. */
+    "engine-event": { event: string; data: Json };
     /** Raw form; use `onProgress` of `tcpScan`. */
     "scan-progress": {
         scanId: string;
@@ -214,6 +271,31 @@ export interface TekWorks {
         set(monitor: Monitor): Promise<MonitorState[]>;
         list(): Promise<MonitorState[]>;
         remove(id: string): Promise<MonitorState[]>;
+    };
+    /** Needs the `engine` permission and an `engine` in `tool.json`. */
+    engine: {
+        status(): Promise<EngineStatus>;
+        /**
+         * One request to the engine: `params` at most 1 MiB, answered within
+         * 60 s. Rejects with the engine's own error, `engine_unavailable` or
+         * `timeout`. `hello`, `shutdown` and `sync.*` are the app's.
+         */
+        call<T = Json>(method: string, params?: unknown): Promise<T>;
+        /** `alert` events are not among these: the app lists them itself. */
+        on<T = Json>(event: string, listener: (data: T) => void): () => void;
+        restart(): Promise<null>;
+        /** Asks the app to show its capture setup prompt. Changes nothing by itself. */
+        captureSetup(): Promise<{ requested: boolean }>;
+    };
+    /** Needs the `hosted.monitors` permission and a signed-in member. */
+    hosted: {
+        list(): Promise<{ monitors: HostedMonitor[]; limit: number; used: number; minIntervalSec: number }>;
+        put(monitor: HostedMonitorInput | HostedMonitor): Promise<HostedMonitor>;
+        delete(id: string): Promise<{ ok: true }>;
+        results(
+            id: string,
+            range?: { from?: string; to?: string; maxPoints?: number },
+        ): Promise<{ points: HostedPoint[] }>;
     };
     files: { save(file: { name: string; text: string } | { name: string; base64: string }): Promise<{ saved: boolean }> };
     sync: {

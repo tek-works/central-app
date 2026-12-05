@@ -1,7 +1,7 @@
 //! Everything the TekWorks app does that is not "being a window". No Tauri.
 //!
-//! The first block is shared with the `twc` command line client, which builds
-//! this crate with `default-features = false`.
+//! The first block, with `tools::net` and `tools::scan`, is shared with command
+//! line clients, which build this crate with `default-features = false`.
 
 pub mod api;
 pub mod auth;
@@ -28,6 +28,12 @@ pub mod settings;
 pub mod signature;
 #[cfg(feature = "app")]
 pub mod tools;
+/// Without `app`, only the parts of `tools` the command line clients share.
+#[cfg(not(feature = "app"))]
+pub mod tools {
+    pub mod net;
+    pub mod scan;
+}
 #[cfg(feature = "app")]
 pub mod update_memory;
 #[cfg(feature = "app")]

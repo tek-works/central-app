@@ -52,6 +52,8 @@ Two steps. `tool_install_prepare` downloads the package, verifies it and returns
 | `monitors` | run scheduled checks while the app is running |
 | `files.save` | offer a file to save through a system dialog |
 
+Two more, `engine` and `hosted.monitors`, are described in [engine-contract.md](engine-contract.md), with the `repository` and `engine` fields of `tool.json`.
+
 Storage in the tool's own namespace needs no permission. The member approves the exact list before install; an update that adds a permission needs approval again. Checks are made in Rust on every call, on the resolved address (no DNS rebinding), with limits on concurrency, rate, response size and timeouts.
 
 ## Sandbox
@@ -109,7 +111,10 @@ Removes the files and monitors. Asks whether to delete local data and, separatel
 | `GET /articles?cursor=` | `{ items: ArticleSummary[], nextCursor }` |
 | `GET /articles/{slug}` | `ArticleSummary` + `{ body (markdown), url }` |
 
-`ToolSummary` = `{ id, name, summary, author, access, entitled: boolean, addonFor: toolId|null, iconUrl: string|null, repoUrl: string|null (https), latest: Version }`
+`ToolSummary` = `{ id, name, summary, author, access, entitled: boolean, addonFor: toolId|null, iconUrl: string|null, repoUrl: string|null (https), latest: Version, withdrawnVersions: string[] (highest first, `[]` when none) }`
+
+A withdrawn version never appears in `latest` or `versions` and its download is 404. A tool with no published, not withdrawn version left is not listed and its detail is 404. What the app does with both: [engine-contract.md](engine-contract.md), "Withdrawal".
+
 `Version` = `{ version, minAppVersion, permissions: string[], size: integer, sha256, signature: string (minisign signature file, base64 as tauri writes it), releasedAt, notes: string }`
 `ArticleSummary` = `{ slug, title, summary, author, publishedAt, imageUrl: string|null, tags: string[] }`
 

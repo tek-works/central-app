@@ -312,6 +312,11 @@ export const installedToolSchema = z.object({
     dev: z.boolean(),
     monitors: z.number().int(),
     category: z.string().nullable(),
+    /** It runs a program on this computer. */
+    engine: z.boolean(),
+    /** Capture setup is in place, so removal can be offered. */
+    captureSetup: z.boolean(),
+    captureCopy: z.string().nullable(),
 })
 
 export const installedToolsSchema = z.array(installedToolSchema)
@@ -340,6 +345,47 @@ export const installPlanSchema = z.object({
     dataTypes: z.array(dataTypeSchema),
     webSupport: z.boolean(),
     category: z.string().nullable(),
+    engine: z
+        .object({ size: z.number(), capture: z.boolean(), isNew: z.boolean() })
+        .nullable(),
+})
+
+export const updateModeSchema = z.enum(['off', 'notify', 'install'])
+
+export const toolSettingsSchema = z.object({
+    toolId: z.string(),
+    enabled: z.boolean(),
+    background: z.boolean(),
+    updates: updateModeSchema,
+    notifications: z.boolean(),
+    engine: z
+        .object({
+            supported: z.boolean(),
+            state: z.enum(['starting', 'running', 'stopped', 'unsupported', 'failed']),
+            version: z.string().nullable(),
+            error: z.string().nullable(),
+            capture: z.object({
+                offered: z.boolean(),
+                available: z.boolean().nullable(),
+                granted: z.boolean().nullable(),
+                detail: z.string(),
+                setup: z.enum(['none', 'current', 'outdated', 'manual']),
+            }),
+        })
+        .nullable(),
+    repository: z.string().nullable(),
+    updateVersion: z.string().nullable(),
+    checkedAt: z.string().nullable(),
+})
+
+export const capturePromptSchema = z.object({
+    platform: z.enum(['linux', 'macos', 'windows', 'other']),
+    title: z.string(),
+    changes: z.array(z.string()),
+    undo: z.string(),
+    canRun: z.boolean(),
+    link: z.string().nullable(),
+    installed: z.boolean().nullable(),
 })
 
 export const toolSessionSchema = z.object({
@@ -352,7 +398,7 @@ export const toolEventSchema = z.object({
     toolId: z.string(),
     /** Not null: only the frame of this session is told. */
     sessionId: z.string().nullable(),
-    event: z.enum(['monitor-result', 'scan-progress']),
+    event: z.enum(['monitor-result', 'scan-progress', 'engine-event']),
     data: z.unknown(),
 })
 
@@ -387,6 +433,9 @@ export type InstalledTool = z.infer<typeof installedToolSchema>
 export type InstallPlan = z.infer<typeof installPlanSchema>
 export type ToolSession = z.infer<typeof toolSessionSchema>
 export type ToolEvent = z.infer<typeof toolEventSchema>
+export type UpdateMode = z.infer<typeof updateModeSchema>
+export type ToolSettings = z.infer<typeof toolSettingsSchema>
+export type CapturePrompt = z.infer<typeof capturePromptSchema>
 
 export const consoleStatusSchema = z.object({
     supported: z.boolean(),

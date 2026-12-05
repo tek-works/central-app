@@ -14,9 +14,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use zip::write::SimpleFileOptions;
 
+use super::engine::fake_system::FakeSystem;
 use super::manifest::{MONITOR_TYPE, Manifest, Permission};
 use super::net::{self, Class, Lookup, Resolver, SystemResolver};
 use super::package::{self, ToolsKey};
+
+#[cfg(unix)]
+mod engines;
 use super::*;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
@@ -254,6 +258,17 @@ fn manifests_are_checked() {
 
 // ------------------------------------------------------------------ Signatures
 
+fn quick() -> Timing {
+    Timing {
+        delay: Duration::from_millis(20),
+        max_delay: Duration::from_millis(80),
+        attempts: 3,
+        steady: Duration::from_secs(30),
+        connect: Duration::from_secs(5),
+        stop: Duration::from_secs(2),
+    }
+}
+
 struct Signer {
     keys: minisign::KeyPair,
 }
@@ -324,6 +339,10 @@ struct Store {
     premium: bool,
     entitled: bool,
     downloads: usize,
+    /// The catalogue cannot be reached.
+    down: bool,
+    /// `withdrawnVersions` of every tool; left out while empty.
+    withdrawn: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Store>>;
@@ -343,15 +362,21 @@ fn route(store: &mut Store, path: &str) -> (u16, Vec<u8>) {
             .to_string()
             .into_bytes(),
     );
+    if store.down {
+        return (503, Vec::new());
+    }
     match parts.as_slice() {
         ["tools", id] => match store.tools.get(*id) {
             Some(releases) => {
                 let versions: Vec<Value> = releases.iter().rev().map(version_json).collect();
-                let body = json!({ "id": id, "name": id, "summary": "s", "author": "a",
+                let mut body = json!({ "id": id, "name": id, "summary": "s", "author": "a",
                     "access": if store.premium { "premium" } else { "free" },
                     "entitled": store.entitled || !store.premium, "addonFor": null,
                     "iconUrl": "javascript:alert(1)", "repoUrl": "http://plain.example",
                     "latest": versions[0], "versions": versions, "description": "d" });
+                if !store.withdrawn.is_empty() {
+                    body["withdrawnVersions"] = json!(store.withdrawn);
+                }
                 (200, body.to_string().into_bytes())
             }
             None => missing,
@@ -414,13 +439,21 @@ struct Rig {
     events: Arc<Mutex<Vec<ToolEvent>>>,
     base: String,
     dir: tempfile::TempDir,
+    system: Arc<FakeSystem>,
+    /// What the stand-in GitHub serves, by path.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    api_releases: Files,
 }
+
+/// Path to `(status, extra headers, body)`.
+type Files = Arc<Mutex<std::collections::BTreeMap<String, (u16, String, Vec<u8>)>>>;
 
 fn open_tools(
     dir: &std::path::Path,
     base: &str,
     public_key: String,
     events: Arc<Mutex<Vec<ToolEvent>>>,
+    system: Arc<FakeSystem>,
 ) -> (Arc<Tools>, Arc<Hub>) {
     let api = Arc::new(ApiClient::new(base, "0.5.0", dir).unwrap());
     let hub = Arc::new(Hub::open(&dir.join("data.db"), api.clone(), |_| {}).unwrap());
@@ -430,6 +463,9 @@ fn open_tools(
             public_key,
             app_version: "0.5.0".to_string(),
             frame_origin: "twtool://localhost".to_string(),
+            releases: releases::Source::at(base),
+            system,
+            timing: quick(),
         },
         api,
         hub.clone(),
@@ -443,7 +479,16 @@ fn open_tools(
 async fn rig() -> Rig {
     let store: Shared = Default::default();
     let served = store.clone();
+    let releases: Files = Default::default();
+    let github = releases.clone();
     let (port, _) = listen(move |target| {
+        if target.starts_with("/gh") {
+            return github.lock().unwrap().get(target).cloned().unwrap_or((
+                404,
+                String::new(),
+                Vec::new(),
+            ));
+        }
         let path = target
             .split('?')
             .next()
@@ -457,7 +502,14 @@ async fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let signer = Signer::new();
     let events: Arc<Mutex<Vec<ToolEvent>>> = Default::default();
-    let (tools, hub) = open_tools(dir.path(), &base, signer.public(), events.clone());
+    let system: Arc<FakeSystem> = Default::default();
+    let (tools, hub) = open_tools(
+        dir.path(),
+        &base,
+        signer.public(),
+        events.clone(),
+        system.clone(),
+    );
 
     Rig {
         tools,
@@ -467,6 +519,8 @@ async fn rig() -> Rig {
         events,
         base,
         dir,
+        system,
+        api_releases: releases,
     }
 }
 
@@ -661,7 +715,13 @@ async fn a_failed_update_leaves_the_installed_version() {
 
     // And it is still there after a restart, which also sweeps strays.
     std::fs::create_dir(r.dir.path().join("tools/pkg/stray")).unwrap();
-    let (again, _) = open_tools(r.dir.path(), &r.base, r.signer.public(), Default::default());
+    let (again, _) = open_tools(
+        r.dir.path(),
+        &r.base,
+        r.signer.public(),
+        Default::default(),
+        r.system.clone(),
+    );
     assert_eq!(again.list()[0].version, "1.0.0");
     assert_eq!(r.packages(), 1);
 }
@@ -681,7 +741,7 @@ async fn premium_and_app_version_are_respected() {
 
     // Signed out, a "not entitled" answer says nothing about anyone.
     r.store.lock().unwrap().entitled = false;
-    assert!(r.tools.check_updates().await.unwrap()[0].enabled);
+    assert!(r.tools.check_updates(true).await.unwrap()[0].enabled);
 
     let mut newer = manifest("probe", "2.0.0", &[]);
     newer["minAppVersion"] = json!("9.0.0");
@@ -772,7 +832,10 @@ async fn addons_follow_their_target() {
         Some(DisabledReason::TargetVersion)
     );
 
-    r.tools.uninstall("probe", false, false).await.unwrap();
+    r.tools
+        .uninstall("probe", false, false, false)
+        .await
+        .unwrap();
     assert_eq!(
         r.installed("extra").unwrap().disabled_reason,
         Some(DisabledReason::TargetMissing)
@@ -910,7 +973,10 @@ async fn uninstall_keeps_data_unless_asked() {
         .put("reading", "s", None, json!({}))
         .unwrap();
 
-    r.tools.uninstall("probe", false, false).await.unwrap();
+    r.tools
+        .uninstall("probe", false, false, false)
+        .await
+        .unwrap();
     assert!(r.installed("probe").is_none());
     assert_eq!(r.packages(), 0);
     let kept = &r.hub.overview().unwrap().tools[0];
@@ -919,12 +985,15 @@ async fn uninstall_keeps_data_unless_asked() {
 
     r.install("probe").await;
     assert_eq!(r.hub.overview().unwrap().tools[0].record_count, 1);
-    r.tools.uninstall("probe", true, false).await.unwrap();
+    r.tools
+        .uninstall("probe", true, false, false)
+        .await
+        .unwrap();
     assert!(r.hub.overview().unwrap().tools.is_empty());
 
     // Deleting the web copy needs a session; without one nothing is removed.
     r.install("probe").await;
-    assert!(r.tools.uninstall("probe", true, true).await.is_err());
+    assert!(r.tools.uninstall("probe", true, true, false).await.is_err());
     assert!(r.installed("probe").is_some());
 }
 
@@ -1744,7 +1813,10 @@ async fn monitors_record_alert_and_stop_with_the_tool() {
         4
     );
 
-    r.tools.uninstall("probe", false, false).await.unwrap();
+    r.tools
+        .uninstall("probe", false, false, false)
+        .await
+        .unwrap();
     assert!(r.hub.monitor_rows(None).unwrap().is_empty());
 }
 

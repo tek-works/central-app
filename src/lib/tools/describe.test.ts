@@ -20,6 +20,9 @@ const installed = (id: string, over: Partial<InstalledTool> = {}): InstalledTool
     dev: false,
     monitors: 0,
     category: null,
+    engine: false,
+    captureSetup: false,
+    captureCopy: null,
     ...over,
 })
 

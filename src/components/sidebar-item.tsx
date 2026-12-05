@@ -19,6 +19,7 @@ export function Item({
     dimmed,
     image,
     hint,
+    update,
 }: {
     to: string
     icon: LucideIcon
@@ -32,8 +33,11 @@ export function Item({
     image?: string | null
     /** Said after the name in the narrow rail's tooltip. */
     hint?: string
+    /** A newer version can be installed. */
+    update?: boolean
 }) {
     const off = dimmed ? ' (off)' : ''
+    const newer = update ? ', update available' : ''
 
     return (
         <NavLink
@@ -41,13 +45,15 @@ export function Item({
             end={to === '/'}
             title={
                 collapsed
-                    ? `${label}${off}${hint ? ` · ${hint}` : ''}`
-                    : dimmed
-                      ? `${label}${off}`
+                    ? `${label}${off}${newer}${hint ? ` · ${hint}` : ''}`
+                    : dimmed || update
+                      ? `${label}${off}${newer}`
                       : undefined
             }
             aria-label={
-                badge ? `${label}, ${badge} unread` : dimmed ? `${label}, off` : label
+                badge
+                    ? `${label}, ${badge} unread`
+                    : `${label}${dimmed ? ', off' : ''}${newer}`
             }
             className={({ isActive }) =>
                 `${ITEM} ${collapsed ? 'justify-center px-0' : ''} ${dimmed ? 'opacity-50' : ''} ${isActive ? ACTIVE : IDLE}`
@@ -59,6 +65,14 @@ export function Item({
                 <Icon aria-hidden className="size-4 shrink-0" strokeWidth={1.75} />
             )}
             {!collapsed && <span className="truncate">{label}</span>}
+            {update && (
+                <span
+                    aria-hidden
+                    className={`size-2 rounded-full bg-accent ${
+                        collapsed ? 'absolute top-1 right-1.5' : 'ml-auto shrink-0'
+                    }`}
+                />
+            )}
             {badge > 0 && (
                 <span
                     aria-hidden

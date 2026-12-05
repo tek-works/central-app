@@ -11,6 +11,7 @@ use tekworks_core::console::Console;
 use tekworks_core::data::Hub;
 use tekworks_core::logging::Audit;
 use tekworks_core::settings::SettingsStore;
+use tekworks_core::tools::engine::system::Platform;
 use tekworks_core::tools::{self, ToolEvent, Tools, net::SystemResolver};
 use tekworks_core::update_memory::{Launch, UpdateMemory};
 use tekworks_core::window::Geometry;
@@ -67,6 +68,11 @@ impl AppState {
                 public_key: tools_key().to_string(),
                 app_version: version.clone(),
                 frame_origin: crate::frames::origin().to_string(),
+                releases: Default::default(),
+                system: Arc::new(Platform {
+                    scope: tekworks_core::base::scope(base),
+                }),
+                timing: Default::default(),
             },
             api.clone(),
             hub.clone(),
@@ -130,6 +136,20 @@ fn tool_event(app: &AppHandle, event: ToolEvent) {
             serde_json::json!({
                 "toolId": tool_id, "sessionId": session_id, "event": "scan-progress", "data": data,
             }),
+        ),
+        ToolEvent::EngineEvent { tool_id, data } => app.emit(
+            "tool-event",
+            serde_json::json!({
+                "toolId": tool_id, "sessionId": null, "event": "engine-event", "data": data,
+            }),
+        ),
+        ToolEvent::EngineChanged { tool_id } => app.emit(
+            "tool-engine-changed",
+            serde_json::json!({ "toolId": tool_id }),
+        ),
+        ToolEvent::CaptureRequest { tool_id } => app.emit(
+            "tool-capture-request",
+            serde_json::json!({ "toolId": tool_id }),
         ),
         ToolEvent::SyncRequest { tool_id } => app.emit(
             "tool-sync-request",
